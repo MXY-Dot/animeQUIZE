@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anime Quiz</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>🎌 Anime Quiz</h1>
+    <div id="scoreboard"></div>
+  </header>
+
+  <main>
+    <!-- 1. Настройка: имена и списки аниме -->
+    <section id="screen-setup" class="screen">
+      <div class="players">
+        <div class="player-card" data-player="0">
+          <input class="name" placeholder="Игрок 1" value="Игрок 1">
+          <div class="search-row">
+            <input class="search" placeholder="Поиск аниме (напр. Naruto)…">
+          </div>
+          <div class="results"></div>
+          <h3>Мой список: <span class="count">0</span></h3>
+          <div class="mylist"></div>
+        </div>
+        <div class="player-card" data-player="1">
+          <input class="name" placeholder="Игрок 2" value="Игрок 2">
+          <div class="search-row">
+            <input class="search" placeholder="Поиск аниме (напр. One Piece)…">
+          </div>
+          <div class="results"></div>
+          <h3>Мой список: <span class="count">0</span></h3>
+          <div class="mylist"></div>
+        </div>
+      </div>
+      <button id="btn-start" class="primary">Начать игру ▶</button>
+      <p class="hint">Отметьте галочкой аниме, которые вы смотрели. Загадывающий выбирает аниме из списка соперника.</p>
+    </section>
+
+    <!-- 2. Загадывающий выбирает аниме, серию, время и берёт кадр -->
+    <section id="screen-pick" class="screen hidden">
+      <h2 id="pick-title"></h2>
+      <div class="pick-grid">
+        <div>
+          <h3>1. Аниме из списка соперника</h3>
+          <div id="pick-list" class="poster-grid"></div>
+        </div>
+        <div>
+          <h3>2. Сезон, серия, время</h3>
+          <p id="src-status" class="hint"></p>
+          <div id="libria-form" class="hidden">
+            <label class="lbl">Сезон / часть <select id="f-season"></select></label>
+            <div class="form-row">
+              <label class="lbl">Серия <select id="f-episode"></select></label>
+              <label class="lbl">Мин <input id="f-min" type="number" min="0" value="5"></label>
+              <label class="lbl">Сек <input id="f-sec" type="number" min="0" max="59" value="0"></label>
+            </div>
+            <p id="ep-info" class="hint"></p>
+            <button id="btn-random-time">🎲 Случайное время</button>
+            <button id="btn-grab" class="primary">📸 Взять кадр</button>
+          </div>
+          <div id="shiki-form" class="hidden">
+            <button id="btn-shot" class="primary">🎲 Случайный кадр из Shikimori</button>
+          </div>
+          <p id="grab-status" class="hint"></p>
+          <img id="preview" class="hidden" alt="кадр">
+          <button id="btn-send" class="primary hidden">Передать кадр сопернику ➜</button>
+        </div>
+      </div>
+      <video id="video" muted playsinline preload="auto" class="hidden"></video>
+    </section>
+
+    <!-- 3. Заглушка — передать устройство -->
+    <section id="screen-handoff" class="screen hidden center">
+      <h2 id="handoff-text"></h2>
+      <button id="btn-ready" class="primary">Я готов(а)</button>
+    </section>
+
+    <!-- 4. Угадывание -->
+    <section id="screen-guess" class="screen hidden">
+      <h2 id="guess-title"></h2>
+      <img id="guess-frame" alt="кадр">
+      <p class="hint">Из какого это аниме? Попыток: <b id="tries"></b></p>
+      <div id="guess-list" class="poster-grid"></div>
+    </section>
+
+    <!-- 5. Результат -->
+    <section id="screen-result" class="screen hidden center">
+      <h2 id="result-text"></h2>
+      <img id="result-frame" alt="кадр">
+      <p id="result-info"></p>
+      <button id="btn-next" class="primary">Следующий раунд ▶</button>
+      <button id="btn-setup">Изменить списки</button>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
