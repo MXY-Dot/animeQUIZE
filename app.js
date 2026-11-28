@@ -234,7 +234,12 @@ function renderMyList(card, p) {
 
 $('#btn-start').onclick = () => {
   if (mode === 'online') {
-    // по сети: «Я готов» — игра начнётся, когда готовы оба
+    // посреди игры («Изменить списки») — просто возвращаемся к игре
+    if (state.roundNo > 0) {
+      if (!round || round.done) return show('screen-result');
+      return show(isChooser() ? (round.sent ? 'screen-wait' : 'screen-pick') : round.guessing ? 'screen-guess' : 'screen-wait');
+    }
+    // в начале: «Я готов» — игра начнётся, когда готовы оба
     if (!isReady('setup') && state.players[net.me].list.length < 2) return alert('Отметьте хотя бы 2 аниме.');
     return toggleReady('setup');
   }
@@ -505,7 +510,8 @@ function showResult(text, title, source, frame) {
 }
 
 $('#btn-next').onclick = () => {
-  if (mode === 'online') return toggleReady('next'); // следующий раунд — когда готовы оба
+  // по сети: кто первым нажал — тот и запускает следующий раунд у обоих
+  if (mode === 'online') netSend({ type: 'next', roundNo: state.roundNo });
   startPick();
 };
 

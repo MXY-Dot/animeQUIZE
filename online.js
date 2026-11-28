@@ -238,7 +238,10 @@ function netReceive(text) {
       maybeGo();
       break;
     case 'go': // хост увидел, что готовы оба
-      if (m.stage === net.ready.stage || m.stage === readyKey('setup') || m.stage === readyKey('next')) doGo();
+      if (m.stage === net.ready.stage || m.stage === readyKey('setup')) doGo();
+      break;
+    case 'next': // соперник нажал «Следующий раунд» — начинаем и у себя
+      if (m.roundNo === state.roundNo) startPick();
       break;
     case 'ping':
       break;
@@ -322,19 +325,25 @@ function doGo() {
 function renderReady() {
   if (mode !== 'online') return;
   const peer = state.players[1 - net.me];
-  for (const kind of ['setup', 'next']) {
-    const btn = $(kind === 'setup' ? '#btn-start' : '#btn-next');
-    const line = $('#ready-' + kind);
-    const key = readyKey(kind);
-    const me = net.ready.stage === key && net.ready.me;
-    const other = net.ready.peerStage === key && net.ready.peer;
-    btn.textContent = me ? '✔ Я готов (нажмите, чтобы отменить)' : (kind === 'setup' ? '✅ Я готов' : '✅ Готов к следующему раунду');
-    btn.classList.toggle('is-ready', me);
-    line.classList.remove('hidden');
-    const peerState = !net.peer || !peerOnline() ? '⚪ не в сети' : other ? '✅ готов' : '⏳ ещё выбирает';
-    line.innerHTML = `Вы: <b>${me ? '✅ готовы' : '⏳ не готовы'}</b> · ${esc(peer.name)}: <b>${peerState}</b>` +
-      (me && other ? ' — начинаем…' : me ? ' — ждём соперника' : '');
+  // «Я готов» — только в начале игры; посреди игры (после 1-го раунда) его нет
+  const btn = $('#btn-start'), line = $('#ready-setup');
+  $('#btn-next').textContent = 'Следующий раунд ▶';
+  $('#ready-next').classList.add('hidden');
+  if (state.roundNo > 0) {
+    btn.textContent = 'Продолжить игру ▶';
+    btn.classList.remove('is-ready');
+    line.classList.add('hidden');
+    return;
   }
+  const key = readyKey('setup');
+  const me = net.ready.stage === key && net.ready.me;
+  const other = net.ready.peerStage === key && net.ready.peer;
+  btn.textContent = me ? '✔ Я готов (нажмите, чтобы отменить)' : '✅ Я готов';
+  btn.classList.toggle('is-ready', me);
+  line.classList.remove('hidden');
+  const peerState = !net.peer || !peerOnline() ? '⚪ не в сети' : other ? '✅ готов' : '⏳ ещё выбирает';
+  line.innerHTML = `Вы: <b>${me ? '✅ готовы' : '⏳ не готовы'}</b> · ${esc(peer.name)}: <b>${peerState}</b>` +
+    (me && other ? ' — начинаем…' : me ? ' — ждём соперника' : '');
 }
 
 /* ---------- Экран ожидания и панель комнаты ---------- */
