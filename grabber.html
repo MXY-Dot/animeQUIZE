@@ -10,17 +10,26 @@
 <head><meta charset="utf-8"></head>
 <body>
 <video id="v" muted playsinline></video>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<!-- light-сборка: 90 КБ вместо 124 КБ (без субтитров/DRM — они не нужны) -->
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.light.min.js"></script>
 <script>
-const video = document.getElementById('v');
+let video = document.getElementById('v');
 let hls = null;
+
+// Новый <video> на каждый кадр — чтобы обработчики от прошлой (оборванной) попытки не мешали
+function freshVideo() {
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto';
+  video.replaceWith(v);
+  return (video = v);
+}
 
 addEventListener('message', async e => {
   const { id, src, t } = e.data || {};
   if (id == null) return;
   const reply = m => parent.postMessage({ id, ...m }, '*');
   try {
-    reply({ frame: await grab(src, t) });
+    reply({ frame: await grab(src, t, stage => reply({ stage })) });
   } catch (err) {
     reply({ error: err.message || String(err) });
   } finally {
@@ -29,14 +38,20 @@ addEventListener('message', async e => {
   }
 });
 
-function grab(src, t) {
+const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' МБ' : Math.round(n / 1024) + ' КБ';
+
+function grab(src, t, stage) {
+  const video = freshVideo();
   return new Promise((ok, fail) => {
     const draw = () => {
       try {
+        stage('снимаю кадр…');
+        // кадр не больше 1280 по ширине — меньше памяти и быстрее показ
+        const scale = Math.min(1, 1280 / video.videoWidth);
         const c = document.createElement('canvas');
-        c.width = video.videoWidth; c.height = video.videoHeight;
-        c.getContext('2d').drawImage(video, 0, 0);
-        ok(c.toDataURL('image/jpeg', 0.88));
+        c.width = Math.round(video.videoWidth * scale); c.height = Math.round(video.videoHeight * scale);
+        c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+        ok(c.toDataURL('image/jpeg', 0.85));
       } catch (err) { fail(err); }
     };
     // после перемотки ждём, пока кадр декодирован
@@ -51,7 +66,30 @@ function grab(src, t) {
     };
 
     if (window.Hls && Hls.isSupported()) {
-      hls = new Hls({ startPosition: t, maxBufferLength: 4, maxMaxBufferLength: 8 });
+      // Качаем минимум: только кусок (~10 с) с нужным моментом, без запаса вперёд.
+      // Таймауты увеличены под медленный интернет.
+      const slow = { maxTimeToFirstByteMs: 30000, maxLoadTimeMs: 150000,
+        timeoutRetry: { maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000 },
+        errorRetry: { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 8000 } };
+      hls = new Hls({
+        startPosition: t,
+        maxBufferLength: 1, maxMaxBufferLength: 1, backBufferLength: 0,
+        startFragPrefetch: false, enableWorker: true,
+        fragLoadPolicy: { default: slow },
+        playlistLoadPolicy: { default: { ...slow, maxLoadTimeMs: 40000 } },
+        manifestLoadPolicy: { default: { ...slow, maxLoadTimeMs: 40000 } },
+      });
+      stage('загружаю список кусков видео…');
+      hls.on(Hls.Events.FRAG_LOADING, () => stage('загружаю кусок видео…'));
+      hls.on(Hls.Events.FRAG_LOADED, (_, d) => stage(`загружено ${kb(d.frag.stats.total || d.frag.stats.loaded || 0)}, декодирую…`));
+      // Нужный момент уже в буфере видео — больше ничего не качаем.
+      // (Проверяем по video.buffered: если t у самого конца куска, нужен и следующий.)
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        const b = video.buffered;
+        for (let i = 0; i < b.length; i++) {
+          if (b.start(i) <= t + 0.05 && b.end(i) > t + 0.2) { hls.stopLoad(); break; }
+        }
+      });
       hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) fail(new Error('видео не загружается (' + d.details + ')')); });
       video.addEventListener('loadedmetadata', seek, { once: true });
       hls.loadSource(src);
