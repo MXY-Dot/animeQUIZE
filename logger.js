@@ -4,7 +4,7 @@
 // В лог НЕ попадают имена игроков и списки аниме — только техническая информация.
 const LOG_TOPIC = 'animequiz-errlog-7Kq2Xm9vB4rT';
 const LOG_URL = 'https://ntfy.sh/' + LOG_TOPIC;
-const APP_VERSION = '14';
+const APP_VERSION = '15';
 
 const logState = {
   session: Math.random().toString(36).slice(2, 10), // id вкладки — чтобы связать ошибки одного игрока

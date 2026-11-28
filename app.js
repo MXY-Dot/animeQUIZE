@@ -389,7 +389,7 @@ function warmGrabber() {
   frame.setAttribute('allow', 'autoplay');
   // Не display:none — иначе мобильные браузеры не выводят видео и кадр чёрный.
   frame.className = 'grabber';
-  frame.src = 'grabber.html?v=10';
+  frame.src = 'grabber.html?v=15';
   const ready = new Promise(ok => {
     const onMsg = e => {
       if (e.source === frame.contentWindow && e.data?.ready) {

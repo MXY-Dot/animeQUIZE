@@ -172,10 +172,9 @@ const cleanList = list => (Array.isArray(list) ? list : []).slice(0, 2000)
     img: /^https:\/\//.test(a.img) ? String(a.img).slice(0, 500) : '',
     episodes: Number(a.episodes) || null,
   }));
-// Кадр: снятая картинка (data:) или ссылка на картинку только с известных сайтов-источников
+// Кадр — только снятая из видео картинка (data:image)
 const okFrame = f => typeof f === 'string' && f.length < 3e6 &&
-  (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(f) ||
-   /^https:\/\/([a-z0-9-]+\.)*(shikimori\.(io|one)|kitsu\.app|crunchyroll\.com|myanimelist\.net|tvmaze\.com|ytimg\.com)\/[^\s"'<>]*$/i.test(f));
+  /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(f);
 
 let helloTimer = null;
 // Имя или список изменились — сообщаем сопернику (с задержкой, чтобы не слать на каждую галочку)

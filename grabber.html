@@ -55,19 +55,54 @@ function nextFrame(video, ms = 1500) {
   });
 }
 
-// Рисуем кадр; если он чёрный (мобильный декодер ещё не отдал картинку) — null
-function drawFrame(video) {
+// Кадр «пустой» — декодер не отдал картинку: все точки чёрные или прозрачные
+function isBlank(ctx, w, h) {
+  const p = ctx.getImageData(0, 0, w, h).data;
+  const step = Math.max(4, Math.floor(p.length / 4 / 2000)) * 4;
+  let max = 0;
+  for (let i = 0; i < p.length; i += step) if (p[i + 3]) max = Math.max(max, p[i], p[i + 1], p[i + 2]);
+  return max <= 12;
+}
+
+// Способы получить картинку из видео. Обычный drawImage на части устройств даёт чёрный кадр:
+// Firefox на Linux с аппаратным декодированием (VA-API), некоторые Android. Тогда пробуем
+// createImageBitmap и WebCodecs VideoFrame (в т.ч. копирование пикселей напрямую из декодера).
+const METHODS = [
+  ['drawImage', (ctx, v, w, h) => ctx.drawImage(v, 0, 0, w, h)],
+  ['createImageBitmap', async (ctx, v, w, h) => { const b = await createImageBitmap(v); ctx.drawImage(b, 0, 0, w, h); b.close?.(); }],
+  ['VideoFrame', async (ctx, v, w, h) => {
+    const f = new VideoFrame(v);
+    try { const b = await createImageBitmap(f); ctx.drawImage(b, 0, 0, w, h); b.close?.(); } finally { f.close(); }
+  }],
+  ['VideoFrame.copyTo', async (ctx, v, w, h) => {
+    const f = new VideoFrame(v);
+    try {
+      const fw = f.displayWidth, fh = f.displayHeight;
+      const buf = new Uint8ClampedArray(fw * fh * 4);
+      await f.copyTo(buf, { format: 'RGBA', rect: { x: 0, y: 0, width: fw, height: fh } });
+      const tmp = new OffscreenCanvas(fw, fh);
+      tmp.getContext('2d').putImageData(new ImageData(buf, fw, fh), 0, 0);
+      ctx.drawImage(tmp, 0, 0, w, h);
+    } finally { f.close(); }
+  }],
+];
+const tried = new Set(); // какие способы пробовали (для текста ошибки и журнала)
+
+// Рисуем кадр; если все способы дали пустую картинку — null
+async function drawFrame(video) {
   const scale = Math.min(1, 1280 / video.videoWidth); // не больше 1280 по ширине
   const c = document.createElement('canvas');
   c.width = Math.round(video.videoWidth * scale); c.height = Math.round(video.videoHeight * scale);
   const ctx = c.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(video, 0, 0, c.width, c.height);
-  // проверяем сетку точек: если ни одна не ярче порога — кадр пустой
-  const p = ctx.getImageData(0, 0, c.width, c.height).data;
-  const step = Math.max(4, Math.floor(p.length / 4 / 2000)) * 4;
-  let max = 0;
-  for (let i = 0; i < p.length; i += step) max = Math.max(max, p[i], p[i + 1], p[i + 2]);
-  return max > 12 ? c.toDataURL('image/jpeg', 0.85) : null;
+  for (const [name, draw] of METHODS) {
+    try {
+      ctx.clearRect(0, 0, c.width, c.height);
+      await draw(ctx, video, c.width, c.height);
+      tried.add(name);
+      if (!isBlank(ctx, c.width, c.height)) return c.toDataURL('image/jpeg', 0.85);
+    } catch (e) { tried.add(name + ' (нет: ' + (e.name || e.message) + ')'); }
+  }
+  return null;
 }
 
 // file — File со своим видео (передаётся из страницы через postMessage);
@@ -81,18 +116,21 @@ function grab(src, t, stage, file) {
     const capture = async () => {
       try {
         stage('снимаю кадр…', 95);
-        for (let attempt = 0; attempt < 6; attempt++) {
+        tried.clear();
+        for (let attempt = 0; attempt < 5; attempt++) {
           if (attempt > 0 || video.readyState < 2) {
             try { await video.play(); } catch {}
             await nextFrame(video);
-            await sleep(60 * attempt);
+            await sleep(80 * attempt);
             video.pause();
           }
-          const frame = drawFrame(video);
+          const frame = await drawFrame(video);
           if (frame) return ok(frame);
         }
-        // совсем тёмная сцена (или декодер так и не отдал кадр)
-        fail(new Error('кадр получился чёрным — выберите другое время или качество'));
+        // Либо сцена правда чёрная (затемнение), либо браузер не отдаёт картинку из видео
+        fail(new Error('кадр получился чёрным: если в этот момент нет затемнения, браузер не отдаёт картинку из видео ' +
+          '(аппаратное декодирование) — выберите другое время, либо отключите аппаратное ускорение в настройках браузера ' +
+          '(Firefox: Настройки → Производительность) или откройте игру в другом браузере. Способы: ' + [...tried].join(', ')));
       } catch (err) { fail(err); }
     };
     const seek = () => {
