@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Anime Quiz</title>
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
   <header>
@@ -53,14 +53,14 @@
         <div>
           <h3>2. Сезон, серия, время</h3>
           <p id="src-status" class="hint"></p>
-          <div id="libria-form" class="hidden">
-            <label class="lbl">Сезон / часть <select id="f-season"></select></label>
+          <div id="pick-form" class="hidden">
+            <label class="lbl">Сезон / часть (Shikimori) <select id="f-season"></select></label>
             <div class="form-row">
               <label class="lbl">Серия <select id="f-episode"></select></label>
               <label class="lbl">Мин <input id="f-min" type="number" min="0" value="5"></label>
               <label class="lbl">Сек <input id="f-sec" type="number" min="0" max="59" value="0"></label>
             </div>
-            <label class="lbl">Качество кадра
+            <label class="lbl">Качество кадра (видео из резерва AniLibria)
               <select id="f-quality">
                 <option value="480">480p — экономно (~0.9 МБ)</option>
                 <option value="720">720p — обычно (~1.5 МБ)</option>
@@ -72,7 +72,7 @@
             <button id="btn-grab" class="primary">📸 Взять кадр</button>
           </div>
           <div id="shiki-form" class="hidden">
-            <button id="btn-shot" class="primary">🎲 Случайный кадр из Shikimori</button>
+            <button id="btn-shot" class="primary">🎲 Скриншот этой части из Shikimori</button>
           </div>
           <div id="grab-progress" class="progress hidden"><div class="bar"></div></div>
           <p id="grab-status" class="hint"></p>
@@ -106,6 +106,6 @@
     </section>
   </main>
 
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

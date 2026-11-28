@@ -237,15 +237,27 @@ $('#btn-setup').onclick = () => show('screen-setup');
 const chooser = () => state.players[state.turn];
 const guesser = () => state.players[1 - state.turn];
 
-// Видео серий: API AniLibria (HLS-потоки с открытым CORS — кадр можно снять в canvas)
+// Главный источник — Shikimori: сезоны (хронология франшизы), число серий, длительность.
+// Видео серий у Shikimori нет (только скриншоты без привязки ко времени и трейлеры на YouTube),
+// поэтому кадр по точному времени снимается из видео AniLibria — это резервный источник,
+// к нему обращаемся только для самого кадра.
 const LIBRIA = 'https://anilibria.top/api/v1';
-let pick = null; // { seasons, episodes, episode } для текущего выбора
+let pick = null; // { seasons, season } для текущего выбора
 
-// Просим у AniLibria только нужные поля — ответы в 3–20 раз меньше
-const REL_FIELDS = 'id,episodes.ordinal,episodes.name,episodes.duration,episodes.opening,episodes.ending,episodes.hls_480,episodes.hls_720,episodes.hls_1080';
-const FR_FIELDS = 'franchise_releases.sort_order,franchise_releases.release_id,franchise_releases.release.name.main,franchise_releases.release.type.description,franchise_releases.release.year';
-const SEARCH_FIELDS = 'id,shikimori.id,name.main,type.description,year';
+// Просим у AniLibria только нужные поля — ответы в десятки раз меньше
+const REL_FIELDS = 'id,episodes.ordinal,episodes.duration,episodes.opening,episodes.ending,episodes.hls_480,episodes.hls_720,episodes.hls_1080';
+const SEARCH_FIELDS = 'id,shikimori.id';
+const KIND_RU = { tv: 'ТВ', movie: 'фильм', ova: 'OVA', ona: 'ONA', special: 'спешл', tv_special: 'ТВ-спешл' };
+const SEASON_FIELDS = 'id name russian kind episodes episodesAired duration airedOn { date }';
+const CHRONO_Q = `query ($ids: String) { animes(ids: $ids) {
+  ${SEASON_FIELDS} chronology { ${SEASON_FIELDS} }
+} }`;
 
+const shikiQuery = (query, variables) => getJSON(API, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+  body: JSON.stringify({ query, variables }),
+}).then(j => { if (j.errors) throw new Error(j.errors[0].message); return j.data; });
 
 function startPick() {
   round = { anime: null, tries: MAX_TRIES };
@@ -253,7 +265,7 @@ function startPick() {
   $('#pick-title').textContent = `${chooser().name} загадывает кадр для ${guesser().name}`;
   resetPreview();
   $('#src-status').textContent = 'Выберите аниме слева.';
-  $('#libria-form').classList.add('hidden');
+  $('#pick-form').classList.add('hidden');
   $('#shiki-form').classList.add('hidden');
   renderPosters($('#pick-list'), guesser().list, (a, el) => {
     $('#pick-list').querySelectorAll('.poster').forEach(x => x.classList.remove('selected'));
@@ -282,146 +294,157 @@ function renderPosters(box, list, onClick) {
   });
 }
 
-// Находим аниме на AniLibria по id Shikimori и собираем сезоны франшизы.
-// Результат кэшируется на неделю (и «нет на AniLibria» — на сутки).
-async function findOnLibria(a) {
-  const key = 'lib:' + a.id;
+// Сезоны из Shikimori: хронология франшизы по дате выхода (кэш на неделю)
+async function loadSeasons(a) {
+  const key = 'chrono:' + a.id;
   const cached = cacheGet(key);
-  if (cached !== undefined) return cached;
-
-  let release = null;
-  for (const q of [a.name, a.title].filter(Boolean)) {
-    const found = await getJSON(`${LIBRIA}/app/search/releases?query=${encodeURIComponent(q)}&include=${SEARCH_FIELDS}`);
-    release = found.find(r => String(r.shikimori?.id) === a.id);
-    if (release) break;
-  }
-  if (!release) { cacheSet(key, null, 24); return null; }
-
-  const label = r => `${r.name?.main || '?'} (${r.type?.description || ''}${r.year ? ', ' + r.year : ''})`;
-  let seasons = [{ id: release.id, label: label(release) }];
-  try {
-    const fr = await getJSON(`${LIBRIA}/anime/franchises/release/${release.id}?include=${FR_FIELDS}`);
-    const list = fr[0]?.franchise_releases;
-    if (list?.length) {
-      seasons = list.sort((x, y) => x.sort_order - y.sort_order)
-        .map(x => ({ id: x.release_id, label: label(x.release) }));
-    }
-  } catch { /* без франшизы — один сезон */ }
-  const result = { seasons, startId: release.id };
-  cacheSet(key, result, 24 * 7);
-  return result;
+  if (cached) return cached;
+  const data = await shikiQuery(CHRONO_Q, { ids: a.id });
+  const me = data.animes?.[0];
+  if (!me) throw new Error('аниме не найдено');
+  const seen = new Set();
+  const seasons = [me, ...(me.chronology || [])]
+    .filter(x => !seen.has(x.id) && seen.add(x.id))
+    .filter(x => KIND_RU[x.kind])                      // без клипов, PV и рекламы
+    .filter(x => (x.episodes || x.episodesAired) > 0)  // без анонсов, где ещё нет серий
+    .filter(x => !x.airedOn?.date || x.airedOn.date <= new Date().toISOString().slice(0, 10)) // и не вышедших
+    .sort((x, y) => (x.airedOn?.date || '9999').localeCompare(y.airedOn?.date || '9999'))
+    .map(x => ({
+      id: String(x.id), name: x.name, title: x.russian || x.name, kind: x.kind,
+      // у онгоинга — сколько уже вышло
+      episodes: x.episodesAired && (!x.episodes || x.episodesAired < x.episodes) ? x.episodesAired : x.episodes,
+      duration: x.duration || 24, year: x.airedOn?.date?.slice(0, 4),
+    }));
+  cacheSet(key, seasons, 24 * 7);
+  return seasons;
 }
 
 async function selectAnime(a) {
   round.anime = a;
   pick = null;
   resetPreview();
-  $('#libria-form').classList.add('hidden');
+  $('#pick-form').classList.add('hidden');
   $('#shiki-form').classList.add('hidden');
-  $('#src-status').textContent = 'Ищу видео на AniLibria…';
+  $('#src-status').textContent = 'Загружаю сезоны с Shikimori…';
   try {
-    const lib = await findOnLibria(a);
+    const seasons = await loadSeasons(a);
     if (round.anime !== a) return; // успели выбрать другое
-    if (!lib) {
-      $('#src-status').textContent = 'Этого аниме нет на AniLibria — можно взять случайный кадр из Shikimori.';
-      $('#shiki-form').classList.remove('hidden');
+    if (!seasons.length) {
+      $('#src-status').textContent = 'У этого аниме на Shikimori ещё нет вышедших серий.';
       return;
     }
-    pick = { seasons: lib.seasons };
-    const sel = $('#f-season');
-    sel.innerHTML = lib.seasons.map((s, i) =>
-      `<option value="${s.id}" ${s.id === lib.startId ? 'selected' : ''}>${i + 1}. ${esc(s.label)}</option>`).join('');
-    $('#src-status').textContent = `Найдено на AniLibria: частей во франшизе — ${lib.seasons.length}.`;
-    $('#libria-form').classList.remove('hidden');
+    pick = { seasons };
+    $('#f-season').innerHTML = seasons.map((s, i) =>
+      `<option value="${i}" ${s.id === a.id ? 'selected' : ''}>${i + 1}. ${esc(s.title)} (${KIND_RU[s.kind]}${s.year ? ', ' + s.year : ''})</option>`).join('');
+    $('#src-status').textContent = `Shikimori: частей во франшизе — ${seasons.length}.`;
+    $('#pick-form').classList.remove('hidden');
     warmGrabber(); // пока игрок выбирает серию — заранее грузим плеер
-    await loadSeason();
+    onSeason();
   } catch (err) {
-    $('#src-status').textContent = 'Ошибка AniLibria: ' + err.message;
-    $('#shiki-form').classList.remove('hidden');
+    $('#src-status').textContent = 'Ошибка Shikimori: ' + err.message;
   }
 }
 
-async function loadSeason() {
-  const id = +$('#f-season').value;
-  const epSel = $('#f-episode');
-  epSel.innerHTML = '<option>загрузка…</option>';
-  try {
-    // Список серий кэшируем на 6 часов (у онгоингов добавляются новые)
-    let rel = cacheGet('rel:' + id);
-    if (!rel) {
-      rel = await getJSON(`${LIBRIA}/anime/releases/${id}?include=${REL_FIELDS}`);
-      cacheSet('rel:' + id, rel, 6);
-    }
-    if (+$('#f-season').value !== id) return;
-    const eps = (rel.episodes || []).filter(e => e.hls_720 || e.hls_1080 || e.hls_480)
-      .sort((x, y) => x.ordinal - y.ordinal);
-    pick.episodes = eps;
-    if (!eps.length) {
-      epSel.innerHTML = '';
-      $('#ep-info').textContent = 'В этой части нет доступных серий — выберите другую.';
-      return;
-    }
-    epSel.innerHTML = eps.map((e, i) => `<option value="${i}">${e.ordinal}${e.name ? ' — ' + esc(e.name) : ''}</option>`).join('');
-    onEpisode();
-  } catch (err) {
-    epSel.innerHTML = '';
-    $('#ep-info').textContent = 'Не удалось загрузить серии: ' + err.message;
-  }
+function onSeason() {
+  const s = pick.seasons[+$('#f-season').value];
+  pick.season = s;
+  $('#f-episode').innerHTML = Array.from({ length: s.episodes },
+    (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('');
+  onEpisode();
+  $('#shiki-form').classList.add('hidden');
+  findOnLibria(s).catch(() => {}); // заранее ищем видео этой части в резерве (~40 байт)
 }
 
 function onEpisode() {
-  const e = pick.episodes[+$('#f-episode').value];
-  pick.episode = e;
-  const op = e.opening?.start != null && e.opening?.stop ? `, опенинг ${fmt(e.opening.start)}–${fmt(e.opening.stop)}` : '';
-  $('#ep-info').textContent = `Длительность ${fmt(e.duration)}${op}`;
+  const s = pick.season;
+  $('#ep-info').textContent = `Серий: ${s.episodes}, длительность серии ≈ ${s.duration} мин (Shikimori)`;
 }
 
-$('#f-season').onchange = loadSeason;
+$('#f-season').onchange = onSeason;
 $('#f-episode').onchange = onEpisode;
 
-// Случайное время, мимо опенинга и эндинга
+// Случайное время: примерно мимо опенинга и эндинга (точных меток у Shikimori нет)
 $('#btn-random-time').onclick = () => {
-  const e = pick?.episode;
-  if (!e) return;
-  const from = Math.max(e.opening?.stop || 0, 30);
-  const to = Math.min(e.ending?.start || e.duration, e.duration) - 30;
-  const t = Math.floor(from + Math.random() * Math.max(1, to - from));
+  const s = pick?.season;
+  if (!s) return;
+  const total = s.duration * 60;
+  const [from, to] = total > 600 ? [100, total - 150] : [5, Math.max(6, total - 5)];
+  const t = Math.floor(from + Math.random() * (to - from));
   $('#f-min').value = Math.floor(t / 60);
   $('#f-sec').value = t % 60;
 };
 
+// Резерв: находим часть на AniLibria по id Shikimori (кэш: неделя, «нет» — сутки)
+async function findOnLibria(s) {
+  const key = 'lib2:' + s.id;
+  const cached = cacheGet(key);
+  if (cached !== undefined) return cached;
+  let id = null;
+  for (const q of [s.name, s.title].filter(Boolean)) {
+    const found = await getJSON(`${LIBRIA}/app/search/releases?query=${encodeURIComponent(q)}&include=${SEARCH_FIELDS}`);
+    const hit = found.find(r => String(r.shikimori?.id) === s.id);
+    if (hit) { id = hit.id; break; }
+  }
+  cacheSet(key, id, id ? 24 * 7 : 24);
+  return id;
+}
+
+// Серия n в релизе AniLibria (список серий кэшируется на 6 часов)
+async function libriaEpisode(releaseId, n) {
+  let rel = cacheGet('rel:' + releaseId);
+  if (!rel?.episodes?.[0] || !('ordinal' in rel.episodes[0])) {
+    rel = await getJSON(`${LIBRIA}/anime/releases/${releaseId}?include=${REL_FIELDS}`);
+    cacheSet('rel:' + releaseId, rel, 6);
+  }
+  const eps = (rel.episodes || []).filter(e => e.hls_480 || e.hls_720 || e.hls_1080)
+    .sort((x, y) => x.ordinal - y.ordinal);
+  // обычно ordinal = номер серии; если нумерация сквозная — берём по порядку
+  return eps.find(e => e.ordinal === n) || eps[n - 1] || null;
+}
+
+function offerScreenshot(msg) {
+  $('#grab-status').textContent = msg;
+  $('#shiki-form').classList.remove('hidden');
+}
+
 $('#btn-grab').onclick = async () => {
   const status = $('#grab-status');
-  const e = pick?.episode;
-  if (!e) return status.textContent = 'Сначала выберите аниме и серию.';
+  const s = pick?.season;
+  if (!s) return status.textContent = 'Сначала выберите аниме.';
+  const n = +$('#f-episode').value || 1;
   const min = +$('#f-min').value || 0;
   const sec = +$('#f-sec').value || 0;
   const t = min * 60 + sec;
-  if (t >= e.duration) return status.textContent = `Серия длится только ${fmt(e.duration)}.`;
+  if (t > s.duration * 60 + 60) return status.textContent = `По Shikimori серия длится около ${s.duration} мин.`;
 
-  const sources = qualityOrder(e);
-  if (!sources.length) return status.textContent = 'У этой серии нет видео.';
   const btn = $('#btn-grab');
   btn.disabled = true;
   btn.textContent = '⏳ Беру кадр…';
   $('#shiki-form').classList.add('hidden');
   resetPreview();
   progress.show();
+  progress.set(3, 'Ищу видео этой серии (резерв: AniLibria)…');
   const errors = [];
   try {
+    const releaseId = await findOnLibria(s);
+    if (!releaseId) return offerScreenshot(`Видео «${s.title}» нет в резервном источнике AniLibria — можно взять скриншот из Shikimori.`);
+    const e = await libriaEpisode(releaseId, n);
+    if (!e) return offerScreenshot(`Серии ${n} «${s.title}» нет на AniLibria — можно взять скриншот из Shikimori.`);
+    if (t >= e.duration) return status.textContent = `Серия ${n} длится ${fmt(e.duration)} — выберите время меньше.`;
+
     // Если качество не грузится (сервер AniLibria отдаёт куски с разных узлов,
     // какой-то может быть недоступен из мобильной сети) — пробуем следующее
+    const sources = qualityOrder(e);
     for (const [i, src] of sources.entries()) {
       const prefix = i ? `${errors.at(-1).label} не загрузилось, пробую ${src.label}. ` : '';
-      progress.set(0, prefix + `${src.label}: загружаю плеер…`);
+      progress.set(5, prefix + `${src.label}: загружаю плеер…`);
       try {
         const frame = await grabFrame(src.url, t, ev => {
           if (ev.stage) progress.set(ev.pct, prefix + `${src.label}: ${ev.stage}`);
         });
-        const seasonIdx = $('#f-season').selectedIndex;
         Object.assign(round, {
           frame, min, sec,
-          source: `${pick.seasons[seasonIdx].label}, серия ${e.ordinal}, ${min}:${String(sec).padStart(2, '0')}`,
+          source: `${s.title}, серия ${n}, ${min}:${String(sec).padStart(2, '0')}`,
         });
         progress.set(100, 'Готово');
         $('#preview').src = frame;
@@ -434,9 +457,10 @@ $('#btn-grab').onclick = async () => {
         if (err.message.includes('чёрным')) break; // другое качество не поможет
       }
     }
-    status.textContent = 'Не удалось взять кадр: ' + errors.map(x => `${x.label} — ${x.msg}`).join('; ') +
-      '. Попробуйте ещё раз, другое время, или возьмите скриншот из Shikimori.';
-    $('#shiki-form').classList.remove('hidden');
+    offerScreenshot('Не удалось взять кадр: ' + errors.map(x => `${x.label} — ${x.msg}`).join('; ') +
+      '. Попробуйте ещё раз, другое время, или возьмите скриншот из Shikimori.');
+  } catch (err) {
+    offerScreenshot('Резервный источник AniLibria недоступен: ' + err.message + '. Можно взять скриншот из Shikimori.');
   } finally {
     progress.hide();
     btn.disabled = false;
@@ -545,14 +569,15 @@ $('#btn-shot').onclick = async () => {
   const status = $('#grab-status');
   status.textContent = 'Загружаю скриншоты…';
   try {
-    const q = `{ animes(ids: "${round.anime.id}") { screenshots { originalUrl } } }`;
+    const sid = pick?.season?.id || round.anime.id;
+    const q = `{ animes(ids: "${sid}") { screenshots { originalUrl } } }`;
     const json = await getJSON(API, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: q }),
     });
     const shots = json.data?.animes?.[0]?.screenshots || [];
-    if (!shots.length) return status.textContent = 'У этого аниме нет скриншотов — выберите другое.';
+    if (!shots.length) return status.textContent = 'У этой части нет скриншотов на Shikimori — выберите другую часть или аниме.';
     const url = shots[Math.floor(Math.random() * shots.length)].originalUrl;
-    Object.assign(round, { frame: url, source: 'случайный скриншот Shikimori' });
+    Object.assign(round, { frame: url, source: `скриншот Shikimori${pick?.season ? ': ' + pick.season.title : ''}` });
     $('#preview').src = url;
     $('#preview').classList.remove('hidden');
     $('#btn-send').classList.remove('hidden');
