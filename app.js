@@ -25,6 +25,16 @@ const STORE = 'animeQuiz-shikimori';
 function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch {} }
 function load() { try { return JSON.parse(localStorage.getItem(STORE)); } catch { return null; } }
 
+/* ---------- Кнопка «Очистить кэш»: всё, что сайт хранит, + перезагрузка ---------- */
+$('#btn-clear').onclick = async () => {
+  if (!confirm('Очистить кэш?\n\nУдалятся сохранённые запросы, списки аниме обоих игроков и счёт. Страница перезагрузится.')) return;
+  try { localStorage.clear(); } catch {}
+  try { sessionStorage.clear(); } catch {}
+  try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); } catch {}
+  // Новый адрес — браузер не возьмёт старую страницу из своего кэша
+  location.replace(location.pathname + '?fresh=' + Date.now());
+};
+
 /* ---------- Сеть: кэш, таймауты, повторы (для медленного интернета) ---------- */
 // Кэш в localStorage со сроком жизни — повторно ничего не качаем
 function cacheGet(key) {
