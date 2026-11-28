@@ -1,0 +1,73 @@
+<!doctype html>
+<!--
+  Снимает кадр из HLS-потока AniLibria.
+  Загружается в <iframe sandbox="allow-scripts"> — у такой страницы origin "null".
+  Видеосервер делает редирект на другой хост, после него браузер шлёт Origin: null,
+  и CORS проходит только если запрос с самого начала был из origin "null".
+  Протокол: родитель шлёт {id, src, t}, в ответ приходит {id, frame} или {id, error}.
+-->
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<video id="v" muted playsinline></video>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<script>
+const video = document.getElementById('v');
+let hls = null;
+
+addEventListener('message', async e => {
+  const { id, src, t } = e.data || {};
+  if (id == null) return;
+  const reply = m => parent.postMessage({ id, ...m }, '*');
+  try {
+    reply({ frame: await grab(src, t) });
+  } catch (err) {
+    reply({ error: err.message || String(err) });
+  } finally {
+    if (hls) { hls.destroy(); hls = null; }
+    video.removeAttribute('src');
+  }
+});
+
+function grab(src, t) {
+  return new Promise((ok, fail) => {
+    const draw = () => {
+      try {
+        const c = document.createElement('canvas');
+        c.width = video.videoWidth; c.height = video.videoHeight;
+        c.getContext('2d').drawImage(video, 0, 0);
+        ok(c.toDataURL('image/jpeg', 0.88));
+      } catch (err) { fail(err); }
+    };
+    // после перемотки ждём, пока кадр декодирован
+    const capture = () => {
+      if (video.readyState >= 2) draw();
+      else if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(draw);
+      else video.addEventListener('loadeddata', draw, { once: true });
+    };
+    const seek = () => {
+      video.addEventListener('seeked', capture, { once: true });
+      video.currentTime = t;
+    };
+
+    if (window.Hls && Hls.isSupported()) {
+      hls = new Hls({ startPosition: t, maxBufferLength: 4, maxMaxBufferLength: 8 });
+      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) fail(new Error('видео не загружается (' + d.details + ')')); });
+      video.addEventListener('loadedmetadata', seek, { once: true });
+      hls.loadSource(src);
+      hls.attachMedia(video);
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) { // Safari
+      video.crossOrigin = 'anonymous';
+      video.addEventListener('loadedmetadata', seek, { once: true });
+      video.addEventListener('error', () => fail(new Error('видео не загружается')), { once: true });
+      video.src = src;
+    } else {
+      fail(new Error(window.Hls ? 'браузер не поддерживает HLS' : 'не загрузился hls.js'));
+    }
+  });
+}
+
+parent.postMessage({ ready: true }, '*');
+</script>
+</body>
+</html>

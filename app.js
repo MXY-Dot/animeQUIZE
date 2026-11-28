@@ -167,7 +167,6 @@ const guesser = () => state.players[1 - state.turn];
 const LIBRIA = 'https://anilibria.top/api/v1';
 const libriaCache = {}; // shikimoriId -> { seasons: [{id, label}] } | null
 let pick = null;        // { seasons, release, episode } для текущего выбора
-let hls = null;
 
 const getJSON = async (url, opts) => {
   const res = await fetch(url, opts);
@@ -337,45 +336,28 @@ $('#btn-grab').onclick = async () => {
   }
 };
 
-// Загружаем HLS-поток с нужной позиции, перематываем и рисуем кадр в canvas
+// Кадр снимается в изолированном iframe (grabber.html, origin "null"):
+// видеосервер AniLibria делает редирект, и CORS проходит только для origin "null".
+let grabberSeq = 0;
 function grabFrame(src, t) {
-  const video = $('#video');
-  if (hls) { hls.destroy(); hls = null; }
-  return withTimeout(new Promise((ok, fail) => {
-    const capture = () => {
-      // ждём, пока кадр после перемотки декодирован
-      const draw = () => {
-        try {
-          const c = document.createElement('canvas');
-          c.width = video.videoWidth; c.height = video.videoHeight;
-          c.getContext('2d').drawImage(video, 0, 0);
-          ok(c.toDataURL('image/jpeg', 0.88));
-        } catch (err) { fail(err); }
-      };
-      if (video.requestVideoFrameCallback && video.readyState < 2) video.requestVideoFrameCallback(draw);
-      else if (video.readyState >= 2) draw();
-      else video.addEventListener('loadeddata', draw, { once: true });
+  const id = ++grabberSeq;
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.className = 'hidden';
+  frame.src = 'grabber.html';
+  let onMsg;
+  const job = new Promise((ok, fail) => {
+    onMsg = e => {
+      if (e.source !== frame.contentWindow || !e.data) return;
+      if (e.data.ready) return frame.contentWindow.postMessage({ id, src, t }, '*');
+      if (e.data.id !== id) return;
+      e.data.error ? fail(new Error(e.data.error)) : ok(e.data.frame);
     };
-    const seek = () => {
-      video.addEventListener('seeked', capture, { once: true });
-      video.currentTime = t;
-    };
-
-    if (window.Hls?.isSupported()) {
-      hls = new Hls({ startPosition: t, maxBufferLength: 4, maxMaxBufferLength: 8 });
-      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) fail(new Error('видео не загружается (' + d.details + ')')); });
-      video.addEventListener('loadedmetadata', seek, { once: true });
-      hls.loadSource(src);
-      hls.attachMedia(video);
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) { // Safari
-      video.crossOrigin = 'anonymous';
-      video.addEventListener('loadedmetadata', seek, { once: true });
-      video.addEventListener('error', () => fail(new Error('видео не загружается')), { once: true });
-      video.src = src;
-    } else {
-      fail(new Error('браузер не поддерживает HLS'));
-    }
-  }), 30000);
+    addEventListener('message', onMsg);
+  });
+  document.body.appendChild(frame);
+  const cleanup = () => { removeEventListener('message', onMsg); frame.remove(); };
+  return withTimeout(job, 30000).finally(cleanup);
 }
 
 const withTimeout = (p, ms) => Promise.race([p,
@@ -405,8 +387,6 @@ $('#btn-shot').onclick = async () => {
 };
 
 $('#btn-send').onclick = () => {
-  if (hls) { hls.destroy(); hls = null; }
-  $('#video').removeAttribute('src');
   show('screen-handoff');
   $('#handoff-text').textContent = `Передайте устройство: ${guesser().name} угадывает`;
   $('#btn-ready').onclick = startGuess;
