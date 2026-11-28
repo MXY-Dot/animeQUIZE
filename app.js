@@ -441,8 +441,10 @@ function warmGrabber() {
   if (grabber) return grabber;
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');
-  frame.className = 'hidden';
-  frame.src = 'grabber.html?v=4';
+  frame.setAttribute('allow', 'autoplay');
+  // Не display:none — иначе мобильные браузеры не выводят видео и кадр чёрный.
+  frame.className = 'grabber';
+  frame.src = 'grabber.html?v=5';
   const ready = new Promise(ok => {
     const onMsg = e => {
       if (e.source === frame.contentWindow && e.data?.ready) { removeEventListener('message', onMsg); ok(); }

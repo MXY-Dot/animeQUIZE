@@ -40,25 +40,55 @@ addEventListener('message', async e => {
 
 const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' МБ' : Math.round(n / 1024) + ' КБ';
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Ждём, пока браузер реально выведет кадр (а не просто «декодировал»)
+function nextFrame(video, ms = 1500) {
+  return new Promise(ok => {
+    const done = () => { clearTimeout(timer); ok(); };
+    const timer = setTimeout(done, ms);
+    if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => done());
+    else video.addEventListener('timeupdate', done, { once: true });
+  });
+}
+
+// Рисуем кадр; если он чёрный (мобильный декодер ещё не отдал картинку) — null
+function drawFrame(video) {
+  const scale = Math.min(1, 1280 / video.videoWidth); // не больше 1280 по ширине
+  const c = document.createElement('canvas');
+  c.width = Math.round(video.videoWidth * scale); c.height = Math.round(video.videoHeight * scale);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, 0, 0, c.width, c.height);
+  // проверяем сетку точек: если ни одна не ярче порога — кадр пустой
+  const p = ctx.getImageData(0, 0, c.width, c.height).data;
+  const step = Math.max(4, Math.floor(p.length / 4 / 2000)) * 4;
+  let max = 0;
+  for (let i = 0; i < p.length; i += step) max = Math.max(max, p[i], p[i + 1], p[i + 2]);
+  return max > 12 ? c.toDataURL('image/jpeg', 0.85) : null;
+}
+
 function grab(src, t, stage) {
   const video = freshVideo();
   return new Promise((ok, fail) => {
-    const draw = () => {
+    // Мобильные браузеры (Android Chrome/Firefox) не выводят кадр у видео на паузе —
+    // canvas получается чёрным. Поэтому коротко проигрываем видео, ждём вывода кадра,
+    // ставим на паузу и рисуем; если всё равно чёрный — повторяем.
+    const capture = async () => {
       try {
         stage('снимаю кадр…');
-        // кадр не больше 1280 по ширине — меньше памяти и быстрее показ
-        const scale = Math.min(1, 1280 / video.videoWidth);
-        const c = document.createElement('canvas');
-        c.width = Math.round(video.videoWidth * scale); c.height = Math.round(video.videoHeight * scale);
-        c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
-        ok(c.toDataURL('image/jpeg', 0.85));
+        for (let attempt = 0; attempt < 6; attempt++) {
+          if (attempt > 0 || video.readyState < 2) {
+            try { await video.play(); } catch {}
+            await nextFrame(video);
+            await sleep(60 * attempt);
+            video.pause();
+          }
+          const frame = drawFrame(video);
+          if (frame) return ok(frame);
+        }
+        // совсем тёмная сцена (или декодер так и не отдал кадр)
+        fail(new Error('кадр получился чёрным — выберите другое время или качество'));
       } catch (err) { fail(err); }
-    };
-    // после перемотки ждём, пока кадр декодирован
-    const capture = () => {
-      if (video.readyState >= 2) draw();
-      else if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(draw);
-      else video.addEventListener('loadeddata', draw, { once: true });
     };
     const seek = () => {
       video.addEventListener('seeked', capture, { once: true });
