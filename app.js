@@ -344,7 +344,7 @@ function grabFrame(src, t) {
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.className = 'hidden';
-  frame.src = 'grabber.html';
+  frame.src = 'grabber.html?v=3';
   let onMsg;
   const job = new Promise((ok, fail) => {
     onMsg = e => {
