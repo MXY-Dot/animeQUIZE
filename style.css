@@ -109,3 +109,6 @@ select { width: 100%; margin: 4px 0; font: inherit; color: var(--text); backgrou
 .poster.wrong { border-color: var(--bad); opacity: .4; pointer-events: none; }
 
 #preview, #guess-frame, #result-frame { width: 100%; max-width: 720px; border-radius: 8px; margin: 8px auto; display: block; }
+
+/* Предупреждение: источник без времени */
+#src-desc.warn { color: #ffcf5c; }

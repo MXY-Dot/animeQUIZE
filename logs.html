@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Журнал ошибок</title>
+  <style>
+    :root { --bg: #14121c; --panel: #1f1c2b; --line: #2f2b40; --text: #eee; --muted: #9a95ad; --accent: #ff5c8a; --bad: #ff4d4d; --warn: #ffcf5c; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+    h1 { margin: 0; font-size: 20px; margin-right: auto; }
+    main { padding: 12px 16px; max-width: 1300px; margin: 0 auto; }
+    input, select, button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+    button { cursor: pointer; }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+    .bar input { flex: 1; min-width: 200px; }
+    .hint { color: var(--muted); font-size: 13px; }
+    .stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+    .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+    .stat b { font-size: 16px; }
+    .list { display: flex; flex-direction: column; gap: 6px; }
+    .e { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--bad); border-radius: 8px; padding: 8px 10px; font-size: 14px; }
+    .e.warn { border-left-color: var(--warn); }
+    .e .top { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+    .e .where { font-weight: 700; color: var(--accent); }
+    .e .msg { margin: 4px 0; word-break: break-word; }
+    .e details { color: var(--muted); font-size: 12px; }
+    .e pre { white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>📋 Журнал ошибок Anime Quiz</h1>
+    <button id="refresh">🔄 Обновить</button>
+    <button id="export">⬇️ Скачать JSON</button>
+    <button id="clear">🗑 Очистить архив</button>
+    <a href="./">← К игре</a>
+  </header>
+  <main>
+    <p class="hint">Ошибки всех игроков. Сервер ntfy.sh хранит записи 12 часов — эта страница забирает их и копит
+      архив в этом браузере навсегда, поэтому открывайте её хотя бы раз в 12 часов. Обновление — каждые 30 секунд.</p>
+    <div class="bar">
+      <input id="q" placeholder="Поиск: текст ошибки, устройство, источник…">
+      <select id="lvl"><option value="">Все уровни</option><option value="error">Только ошибки</option><option value="warn">Предупреждения</option></select>
+      <select id="period"><option value="0">За всё время</option><option value="3600">За час</option><option value="86400">За сутки</option><option value="604800">За неделю</option></select>
+    </div>
+    <div id="stats" class="stats"></div>
+    <div id="status" class="hint"></div>
+    <div id="list" class="list"></div>
+  </main>
+<script>
+const TOPIC = 'animequiz-errlog-7Kq2Xm9vB4rT';
+const ARCHIVE = 'aq:logarchive';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+let archive = {};
+try { archive = JSON.parse(localStorage.getItem(ARCHIVE) || '{}'); } catch {}
+const saveArchive = () => { try { localStorage.setItem(ARCHIVE, JSON.stringify(archive)); } catch (e) { $('#status').textContent = 'Архив не сохранился: ' + e.message; } };
+
+async function refresh() {
+  $('#status').textContent = 'Загружаю…';
+  try {
+    const res = await fetch(`https://ntfy.sh/${TOPIC}/json?poll=1&since=all`);
+    const text = await res.text();
+    let added = 0;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      if (m.event !== 'message' || archive[m.id]) continue;
+      let e; try { e = JSON.parse(m.message); } catch { e = { msg: m.message, where: '?', level: 'error' }; }
+      archive[m.id] = { ...e, _time: m.time };
+      added++;
+    }
+    saveArchive();
+    $('#status').textContent = `Обновлено ${new Date().toLocaleTimeString()} · новых записей: ${added} · всего в архиве: ${Object.keys(archive).length}`;
+  } catch (e) {
+    $('#status').textContent = 'Не удалось загрузить с ntfy.sh: ' + e.message + ' (показан архив)';
+  }
+  render();
+}
+
+function render() {
+  const q = $('#q').value.trim().toLowerCase();
+  const lvl = $('#lvl').value;
+  const period = +$('#period').value;
+  const now = Date.now() / 1000;
+  const items = Object.entries(archive)
+    .map(([id, e]) => ({ id, ...e }))
+    .filter(e => !lvl || (e.level || 'error') === lvl)
+    .filter(e => !period || now - e._time < period)
+    .filter(e => !q || JSON.stringify(e).toLowerCase().includes(q))
+    .sort((a, b) => b._time - a._time);
+
+  // сводка: по месту ошибки и по устройству
+  const count = (key) => Object.entries(items.reduce((m, e) => (m[e[key] || '?'] = (m[e[key] || '?'] || 0) + 1, m), {}))
+    .sort((a, b) => b[1] - a[1]).slice(0, 6);
+  $('#stats').innerHTML =
+    `<div class="stat">Записей: <b>${items.length}</b></div>` +
+    `<div class="stat">Игроков (сессий): <b>${new Set(items.map(e => e.s)).size}</b></div>` +
+    count('where').map(([k, n]) => `<div class="stat">${esc(k)}: <b>${n}</b></div>`).join('') +
+    count('device').map(([k, n]) => `<div class="stat">📱 ${esc(k)}: <b>${n}</b></div>`).join('');
+
+  $('#list').innerHTML = items.slice(0, 500).map(e => `
+    <div class="e ${e.level === 'warn' ? 'warn' : ''}">
+      <div class="top">
+        <span class="where">${esc(e.where)}</span>
+        <span class="hint">${new Date(e._time * 1000).toLocaleString()}</span>
+        <span class="hint">📱 ${esc(e.device)} · ${esc(e.browser)}${e.net ? ' · ' + esc(e.net) : ''}</span>
+        <span class="hint">экран: ${esc(e.screen || '—')} · ${esc(e.mode || '')} · v${esc(e.v)} · сессия ${esc(e.s)}</span>
+      </div>
+      <div class="msg">${esc(e.msg)}</div>
+      <details><summary>подробнее</summary><pre>${esc(JSON.stringify({ extra: e.extra, stack: e.stack, ua: e.ua, lang: e.lang }, null, 2))}</pre></details>
+    </div>`).join('') || '<p class="hint">Ошибок нет 🎉</p>';
+}
+
+$('#refresh').onclick = refresh;
+$('#q').oninput = render;
+$('#lvl').onchange = render;
+$('#period').onchange = render;
+$('#export').onclick = () => {
+  const blob = new Blob([JSON.stringify(Object.entries(archive).map(([id, e]) => ({ id, ...e })), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `animequiz-errors-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+};
+$('#clear').onclick = () => {
+  if (!confirm('Удалить архив ошибок в этом браузере? (на ntfy.sh записи за последние 12 часов останутся)')) return;
+  archive = {}; saveArchive(); render();
+};
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>

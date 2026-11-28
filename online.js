@@ -34,7 +34,8 @@ async function netConnect(code) {
   if (!url) throw new Error('неверный код комнаты');
   net.closing = false;
   const client = new MiniMqtt(url, net.myId + rnd(4));
-  await client.connect();
+  try { await client.connect(); }
+  catch (e) { logError('net:connect', e, { broker: code[0], role: net.role }); throw e; }
   net.client = client;
   net.topic = 'animequiz/v1/' + code;
   net.connected = true;
@@ -171,9 +172,10 @@ const cleanList = list => (Array.isArray(list) ? list : []).slice(0, 2000)
     img: /^https:\/\//.test(a.img) ? String(a.img).slice(0, 500) : '',
     episodes: Number(a.episodes) || null,
   }));
-// Кадр — только снятая из видео картинка (data:image)
+// Кадр: снятая картинка (data:) или ссылка на картинку только с известных сайтов-источников
 const okFrame = f => typeof f === 'string' && f.length < 3e6 &&
-  /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(f);
+  (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(f) ||
+   /^https:\/\/([a-z0-9-]+\.)*(shikimori\.(io|one)|kitsu\.app|crunchyroll\.com|myanimelist\.net|tvmaze\.com|ytimg\.com)\/[^\s"'<>]*$/i.test(f));
 
 let helloTimer = null;
 // Имя или список изменились — сообщаем сопернику (с задержкой, чтобы не слать на каждую галочку)

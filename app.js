@@ -32,7 +32,11 @@ function load() { try { return JSON.parse(localStorage.getItem(STORE)); } catch 
 /* ---------- Кнопка «Очистить кэш»: всё, что сайт хранит, + перезагрузка ---------- */
 $('#btn-clear').onclick = async () => {
   if (!confirm('Очистить кэш?\n\nУдалятся сохранённые запросы, списки аниме обоих игроков и счёт. Страница перезагрузится.')) return;
-  try { localStorage.clear(); } catch {}
+  try {
+    const logArchive = localStorage.getItem('aq:logarchive');
+    localStorage.clear();
+    if (logArchive) localStorage.setItem('aq:logarchive', logArchive);
+  } catch {}
   try { sessionStorage.clear(); } catch {}
   document.cookie = `aq_settings=; max-age=0; path=${location.pathname.replace(/[^/]*$/, '') || '/'}`;
   try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); } catch {}
@@ -69,7 +73,9 @@ async function getJSON(url, opts = {}, { timeout = 25000, retries = 1 } = {}) {
     } catch (err) {
       if (outer?.aborted) throw Object.assign(new Error('отменено'), { name: 'AbortError' });
       if (err.fatal || attempt >= retries) {
-        throw ctrl.signal.aborted ? new Error('сервер долго не отвечает') : err;
+        const final = ctrl.signal.aborted ? new Error('сервер долго не отвечает') : err;
+        logError('api', final, { url: String(url).slice(0, 250), method: opts.method || 'GET' });
+        throw final;
       }
       await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
     } finally {

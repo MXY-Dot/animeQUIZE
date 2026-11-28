@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Anime Quiz</title>
-  <link rel="stylesheet" href="style.css?v=12">
+  <link rel="stylesheet" href="style.css?v=14">
+  <!-- журнал ошибок — первым, чтобы ловить ошибки с самого старта -->
+  <script src="logger.js?v=14"></script>
 </head>
 <body>
   <header>
@@ -159,6 +161,8 @@
       <p class="hint">Не берётся кадр? Нажмите — проверим браузер и каждый источник. Скриншот результата поможет найти проблему.</p>
       <button id="btn-diag">🔧 Проверить источники</button>
       <div id="diag-out" class="diag"></div>
+      <p class="hint">Все ошибки всех игроков автоматически записываются в общий журнал:
+        <a href="logs.html" target="_blank" class="link">📋 Журнал ошибок</a></p>
       <p class="hint">Настройки сохраняются в этом браузере (localStorage и cookie).</p>
       <button id="btn-settings-back" class="primary">← Назад</button>
       <button id="btn-settings-reset">Сбросить настройки</button>
@@ -184,9 +188,9 @@
     </section>
   </main>
 
-  <script src="mqtt-lite.js?v=12"></script>
-  <script src="app.js?v=13"></script>
-  <script src="sources.js?v=12"></script>
-  <script src="online.js?v=12"></script>
+  <script src="mqtt-lite.js?v=14"></script>
+  <script src="app.js?v=14"></script>
+  <script src="sources.js?v=14"></script>
+  <script src="online.js?v=14"></script>
 </body>
 </html>
