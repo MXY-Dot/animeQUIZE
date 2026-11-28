@@ -24,17 +24,20 @@ function freshVideo() {
   return (video = v);
 }
 
+let objectUrl = null;
+
 addEventListener('message', async e => {
-  const { id, src, t } = e.data || {};
+  const { id, src, t, file } = e.data || {};
   if (id == null) return;
   const reply = m => parent.postMessage({ id, ...m }, '*');
   try {
-    reply({ frame: await grab(src, t, (stage, pct) => reply({ stage, pct })) });
+    reply({ frame: await grab(src, t, (stage, pct) => reply({ stage, pct }), file) });
   } catch (err) {
     reply({ error: err.message || String(err) });
   } finally {
     if (hls) { hls.destroy(); hls = null; }
     video.removeAttribute('src');
+    if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
   }
 });
 
@@ -67,7 +70,9 @@ function drawFrame(video) {
   return max > 12 ? c.toDataURL('image/jpeg', 0.85) : null;
 }
 
-function grab(src, t, stage) {
+// file — File со своим видео (передаётся из страницы через postMessage);
+// src — HLS (.m3u8) или обычная ссылка (.mp4/.webm)
+function grab(src, t, stage, file) {
   const video = freshVideo();
   return new Promise((ok, fail) => {
     // Мобильные браузеры (Android Chrome/Firefox) не выводят кадр у видео на паузе —
@@ -94,6 +99,23 @@ function grab(src, t, stage) {
       video.addEventListener('seeked', capture, { once: true });
       video.currentTime = t;
     };
+
+    const isHls = !file && /\.m3u8(\?|#|$)/i.test(src || '');
+    if (!isHls) {
+      // Свой файл или обычная ссылка на видео — встроенный плеер браузера
+      stage(file ? 'открываю файл…' : 'загружаю видео по ссылке…', 10);
+      if (file) video.src = objectUrl = URL.createObjectURL(file);
+      else { video.crossOrigin = 'anonymous'; video.src = src; }
+      video.addEventListener('loadedmetadata', () => {
+        if (t >= video.duration) return fail(new Error(`видео длится только ${Math.floor(video.duration / 60)}:${String(Math.floor(video.duration % 60)).padStart(2, '0')}`));
+        stage('перематываю…', 60);
+        seek();
+      }, { once: true });
+      video.addEventListener('error', () => fail(new Error(file
+        ? 'браузер не умеет открывать этот формат видео (попробуйте .mp4)'
+        : 'видео не открывается: неверная ссылка, формат или сервер не разрешает доступ (CORS)')), { once: true });
+      return;
+    }
 
     if (window.Hls && Hls.isSupported()) {
       // Качаем минимум: только кусок (~10 с) с нужным моментом, без запаса вперёд.
@@ -151,7 +173,14 @@ function grab(src, t, stage) {
   });
 }
 
-parent.postMessage({ ready: true }, '*');
+// Сообщаем странице, что готовы, и что умеет этот браузер (для диагностики)
+parent.postMessage({ ready: true, info: {
+  hlsLoaded: !!window.Hls,
+  hlsSupported: !!(window.Hls && Hls.isSupported()),
+  mse: !!(window.MediaSource || window.ManagedMediaSource),
+  nativeHls: !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'),
+  frameCallback: 'requestVideoFrameCallback' in HTMLVideoElement.prototype,
+} }, '*');
 </script>
 </body>
 </html>

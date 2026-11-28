@@ -34,6 +34,7 @@ $('#btn-clear').onclick = async () => {
   if (!confirm('Очистить кэш?\n\nУдалятся сохранённые запросы, списки аниме обоих игроков и счёт. Страница перезагрузится.')) return;
   try { localStorage.clear(); } catch {}
   try { sessionStorage.clear(); } catch {}
+  document.cookie = `aq_settings=; max-age=0; path=${location.pathname.replace(/[^/]*$/, '') || '/'}`;
   try { if (window.caches) for (const k of await caches.keys()) await caches.delete(k); } catch {}
   // Новый адрес — браузер не возьмёт старую страницу из своего кэша
   location.replace(location.pathname + '?fresh=' + Date.now());
@@ -233,12 +234,9 @@ function renderMyList(card, p) {
 
 $('#btn-start').onclick = () => {
   if (mode === 'online') {
-    const me = state.players[net.me], peer = state.players[1 - net.me];
-    if (me.list.length < 2) return alert('Отметьте хотя бы 2 аниме.');
-    if (!net.peer || !peerOnline()) return alert('Соперник ещё не подключился. Отправьте ему ссылку или код комнаты.');
-    if (peer.list.length < 2) return alert(peer.name + ' ещё не отметил(а) хотя бы 2 аниме.');
-    netSend({ type: 'start', turn: state.turn, roundNo: state.roundNo });
-    return startPick();
+    // по сети: «Я готов» — игра начнётся, когда готовы оба
+    if (!isReady('setup') && state.players[net.me].list.length < 2) return alert('Отметьте хотя бы 2 аниме.');
+    return toggleReady('setup');
   }
   if (state.players.some(p => p.list.length < 2)) return alert('Каждый игрок должен отметить хотя бы 2 аниме.');
   startPick();
@@ -263,14 +261,13 @@ const guesser = () => state.players[1 - state.turn];
 // Видео серий у Shikimori нет (только скриншоты без привязки ко времени и трейлеры на YouTube),
 // поэтому кадр по точному времени снимается из видео AniLibria — это резервный источник,
 // к нему обращаемся только для самого кадра.
-const LIBRIA = 'https://anilibria.top/api/v1';
 let pick = null; // { seasons, season } для текущего выбора
 
 // Просим у AniLibria только нужные поля — ответы в десятки раз меньше
 const REL_FIELDS = 'id,episodes.ordinal,episodes.duration,episodes.opening,episodes.ending,episodes.hls_480,episodes.hls_720,episodes.hls_1080';
 const SEARCH_FIELDS = 'id,shikimori.id';
 const KIND_RU = { tv: 'ТВ', movie: 'фильм', ova: 'OVA', ona: 'ONA', special: 'спешл', tv_special: 'ТВ-спешл' };
-const SEASON_FIELDS = 'id name russian kind episodes episodesAired duration airedOn { date }';
+const SEASON_FIELDS = 'id name english russian kind episodes episodesAired duration airedOn { date }';
 const CHRONO_Q = `query ($ids: String) { animes(ids: $ids) {
   ${SEASON_FIELDS} chronology { ${SEASON_FIELDS} }
 } }`;
@@ -282,6 +279,7 @@ const shikiQuery = (query, variables) => getJSON(API, {
 }).then(j => { if (j.errors) throw new Error(j.errors[0].message); return j.data; });
 
 function startPick() {
+  if (mode === 'online' && round && round.no === (state.roundNo || 0) && !round.done) return;
   round = { anime: null, tries: MAX_TRIES, no: state.roundNo || 0 };
   pick = null;
   if (mode === 'online' && !isChooser()) {
@@ -291,7 +289,6 @@ function startPick() {
   resetPreview();
   $('#src-status').textContent = 'Выберите аниме слева.';
   $('#pick-form').classList.add('hidden');
-  $('#shiki-form').classList.add('hidden');
   renderPosters($('#pick-list'), guesser().list, (a, el) => {
     $('#pick-list').querySelectorAll('.poster').forEach(x => x.classList.remove('selected'));
     el.classList.add('selected');
@@ -323,7 +320,7 @@ function renderPosters(box, list, onClick) {
 
 // Сезоны из Shikimori: хронология франшизы по дате выхода (кэш на неделю)
 async function loadSeasons(a) {
-  const key = 'chrono:' + a.id;
+  const key = 'chrono2:' + a.id;
   const cached = cacheGet(key);
   if (cached) return cached;
   const data = await shikiQuery(CHRONO_Q, { ids: a.id });
@@ -337,7 +334,7 @@ async function loadSeasons(a) {
     .filter(x => !x.airedOn?.date || x.airedOn.date <= new Date().toISOString().slice(0, 10)) // и не вышедших
     .sort((x, y) => (x.airedOn?.date || '9999').localeCompare(y.airedOn?.date || '9999'))
     .map(x => ({
-      id: String(x.id), name: x.name, title: x.russian || x.name, kind: x.kind,
+      id: String(x.id), name: x.name, english: x.english, title: x.russian || x.name, kind: x.kind,
       // у онгоинга — сколько уже вышло
       episodes: x.episodesAired && (!x.episodes || x.episodesAired < x.episodes) ? x.episodesAired : x.episodes,
       duration: x.duration || 24, year: x.airedOn?.date?.slice(0, 4),
@@ -351,7 +348,6 @@ async function selectAnime(a) {
   pick = null;
   resetPreview();
   $('#pick-form').classList.add('hidden');
-  $('#shiki-form').classList.add('hidden');
   $('#src-status').textContent = 'Загружаю сезоны с Shikimori…';
   try {
     const seasons = await loadSeasons(a);
@@ -372,158 +368,6 @@ async function selectAnime(a) {
   }
 }
 
-function onSeason() {
-  const s = pick.seasons[+$('#f-season').value];
-  pick.season = s;
-  $('#f-episode').innerHTML = Array.from({ length: s.episodes },
-    (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('');
-  onEpisode();
-  $('#shiki-form').classList.add('hidden');
-  findOnLibria(s).catch(() => {}); // заранее ищем видео этой части в резерве (~40 байт)
-}
-
-function onEpisode() {
-  const s = pick.season;
-  $('#ep-info').textContent = `Серий: ${s.episodes}, длительность серии ≈ ${s.duration} мин (Shikimori)`;
-}
-
-$('#f-season').onchange = onSeason;
-$('#f-episode').onchange = onEpisode;
-
-// Случайное время: примерно мимо опенинга и эндинга (точных меток у Shikimori нет)
-$('#btn-random-time').onclick = () => {
-  const s = pick?.season;
-  if (!s) return;
-  const total = s.duration * 60;
-  const [from, to] = total > 600 ? [100, total - 150] : [5, Math.max(6, total - 5)];
-  const t = Math.floor(from + Math.random() * (to - from));
-  $('#f-min').value = Math.floor(t / 60);
-  $('#f-sec').value = t % 60;
-};
-
-// Резерв: находим часть на AniLibria по id Shikimori (кэш: неделя, «нет» — сутки)
-async function findOnLibria(s) {
-  const key = 'lib2:' + s.id;
-  const cached = cacheGet(key);
-  if (cached !== undefined) return cached;
-  let id = null;
-  for (const q of [s.name, s.title].filter(Boolean)) {
-    const found = await getJSON(`${LIBRIA}/app/search/releases?query=${encodeURIComponent(q)}&include=${SEARCH_FIELDS}`);
-    const hit = found.find(r => String(r.shikimori?.id) === s.id);
-    if (hit) { id = hit.id; break; }
-  }
-  cacheSet(key, id, id ? 24 * 7 : 24);
-  return id;
-}
-
-// Серия n в релизе AniLibria (список серий кэшируется на 6 часов)
-async function libriaEpisode(releaseId, n) {
-  let rel = cacheGet('rel:' + releaseId);
-  if (!rel?.episodes?.[0] || !('ordinal' in rel.episodes[0])) {
-    rel = await getJSON(`${LIBRIA}/anime/releases/${releaseId}?include=${REL_FIELDS}`);
-    cacheSet('rel:' + releaseId, rel, 6);
-  }
-  const eps = (rel.episodes || []).filter(e => e.hls_480 || e.hls_720 || e.hls_1080)
-    .sort((x, y) => x.ordinal - y.ordinal);
-  // обычно ordinal = номер серии; если нумерация сквозная — берём по порядку
-  return eps.find(e => e.ordinal === n) || eps[n - 1] || null;
-}
-
-function offerScreenshot(msg) {
-  $('#grab-status').textContent = msg;
-  $('#shiki-form').classList.remove('hidden');
-}
-
-$('#btn-grab').onclick = async () => {
-  const status = $('#grab-status');
-  const s = pick?.season;
-  if (!s) return status.textContent = 'Сначала выберите аниме.';
-  const n = +$('#f-episode').value || 1;
-  const min = +$('#f-min').value || 0;
-  const sec = +$('#f-sec').value || 0;
-  const t = min * 60 + sec;
-  if (t > s.duration * 60 + 60) return status.textContent = `По Shikimori серия длится около ${s.duration} мин.`;
-
-  const btn = $('#btn-grab');
-  btn.disabled = true;
-  btn.textContent = '⏳ Беру кадр…';
-  $('#shiki-form').classList.add('hidden');
-  resetPreview();
-  progress.show();
-  progress.set(3, 'Ищу видео этой серии (резерв: AniLibria)…');
-  const errors = [];
-  try {
-    const releaseId = await findOnLibria(s);
-    if (!releaseId) return offerScreenshot(`Видео «${s.title}» нет в резервном источнике AniLibria — можно взять скриншот из Shikimori.`);
-    const e = await libriaEpisode(releaseId, n);
-    if (!e) return offerScreenshot(`Серии ${n} «${s.title}» нет на AniLibria — можно взять скриншот из Shikimori.`);
-    if (t >= e.duration) return status.textContent = `Серия ${n} длится ${fmt(e.duration)} — выберите время меньше.`;
-
-    // Если качество не грузится (сервер AniLibria отдаёт куски с разных узлов,
-    // какой-то может быть недоступен из мобильной сети) — пробуем следующее
-    const sources = qualityOrder(e);
-    for (const [i, src] of sources.entries()) {
-      const prefix = i ? `${errors.at(-1).label} не загрузилось, пробую ${src.label}. ` : '';
-      progress.set(5, prefix + `${src.label}: загружаю плеер…`);
-      try {
-        const frame = await grabFrame(src.url, t, ev => {
-          if (ev.stage) progress.set(ev.pct, prefix + `${src.label}: ${ev.stage}`);
-        });
-        Object.assign(round, {
-          frame, min, sec,
-          source: `${s.title}, серия ${n}, ${min}:${String(sec).padStart(2, '0')}`,
-        });
-        progress.set(100, 'Готово');
-        $('#preview').src = frame;
-        $('#preview').classList.remove('hidden');
-        $('#btn-send').classList.remove('hidden');
-        status.textContent = `Кадр на ${fmt(t)} готов (${src.label}). Не нравится — поменяйте время и возьмите снова.`;
-        return;
-      } catch (err) {
-        errors.push({ label: src.label, msg: err.message });
-        if (err.message.includes('чёрным')) break; // другое качество не поможет
-      }
-    }
-    offerScreenshot('Не удалось взять кадр: ' + errors.map(x => `${x.label} — ${x.msg}`).join('; ') +
-      '. Попробуйте ещё раз, другое время, или возьмите скриншот из Shikimori.');
-  } catch (err) {
-    offerScreenshot('Резервный источник AniLibria недоступен: ' + err.message + '. Можно взять скриншот из Shikimori.');
-  } finally {
-    progress.hide();
-    btn.disabled = false;
-    btn.textContent = '📸 Взять кадр';
-  }
-};
-
-// Полоса загрузки кадра
-const progress = {
-  show() { $('#grab-progress').classList.remove('hidden'); this.set(0, ''); },
-  hide() { setTimeout(() => $('#grab-progress').classList.add('hidden'), 400); },
-  set(pct, text) {
-    if (pct != null) $('#grab-progress .bar').style.width = Math.max(3, Math.min(100, pct)) + '%';
-    if (text) $('#grab-status').textContent = text;
-  },
-};
-
-// Качество: 480p ≈ 0.9 МБ на кадр, 720p ≈ 1.5 МБ, 1080p ≈ 3 МБ.
-// По умолчанию — 480p на медленном соединении, иначе 720p; выбор запоминается.
-const QUALITIES = ['480', '720', '1080'];
-(() => {
-  const sel = $('#f-quality');
-  let q = null;
-  try { q = localStorage.getItem('aq:quality'); } catch {}
-  sel.value = QUALITIES.includes(q) ? q : (slowNet() ? '480' : '720');
-  sel.onchange = () => { try { localStorage.setItem('aq:quality', sel.value); } catch {} };
-})();
-
-// Порядок попыток: выбранное качество, затем более лёгкие, затем более тяжёлые
-function qualityOrder(e) {
-  const want = QUALITIES.indexOf($('#f-quality').value);
-  return [...QUALITIES.slice(0, want + 1).reverse(), ...QUALITIES.slice(want + 1)]
-    .filter(q => e['hls_' + q])
-    .map(q => ({ url: e['hls_' + q], label: q + 'p' }));
-}
-
 // Кадр снимается в изолированном iframe (grabber.html, origin "null"):
 // видеосервер AniLibria делает редирект, и CORS проходит только для origin "null".
 // Iframe один на всю игру: hls.js скачивается один раз и грузится заранее.
@@ -537,10 +381,14 @@ function warmGrabber() {
   frame.setAttribute('allow', 'autoplay');
   // Не display:none — иначе мобильные браузеры не выводят видео и кадр чёрный.
   frame.className = 'grabber';
-  frame.src = 'grabber.html?v=6';
+  frame.src = 'grabber.html?v=10';
   const ready = new Promise(ok => {
     const onMsg = e => {
-      if (e.source === frame.contentWindow && e.data?.ready) { removeEventListener('message', onMsg); ok(); }
+      if (e.source === frame.contentWindow && e.data?.ready) {
+        removeEventListener('message', onMsg);
+        if (grabber) grabber.info = e.data.info;
+        ok();
+      }
     };
     addEventListener('message', onMsg);
   });
@@ -553,8 +401,8 @@ function killGrabber() {
   grabber = null;
 }
 
-// onEvent({ stage, pct }) — этапы и процент для полосы загрузки
-async function grabFrame(src, t, onEvent) {
+// onEvent({ stage, pct }) — этапы и процент для полосы загрузки; file — свой видеофайл
+async function grabFrame(src, t, onEvent, file) {
   const g = warmGrabber();
   try {
     await withTimeout(g.ready, 60000, 'плеер не загрузился — проверьте интернет');
@@ -572,7 +420,7 @@ async function grabFrame(src, t, onEvent) {
     };
     addEventListener('message', onMsg);
   });
-  g.frame.contentWindow.postMessage({ id, src, t }, '*');
+  g.frame.contentWindow.postMessage({ id, src, t, file }, '*');
   try {
     // на медленном интернете кусок видео может качаться долго
     return await withTimeout(job, 180000, 'слишком долго — попробуйте 480p или другое время');
@@ -590,29 +438,6 @@ const withTimeout = (p, ms, msg) => {
     .finally(() => clearTimeout(timer));
 };
 const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-
-// Запасной вариант: случайный скриншот из Shikimori
-$('#btn-shot').onclick = async () => {
-  const status = $('#grab-status');
-  status.textContent = 'Загружаю скриншоты…';
-  try {
-    const sid = pick?.season?.id || round.anime.id;
-    const q = `{ animes(ids: "${sid}") { screenshots { originalUrl } } }`;
-    const json = await getJSON(API, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: q }),
-    });
-    const shots = json.data?.animes?.[0]?.screenshots || [];
-    if (!shots.length) return status.textContent = 'У этой части нет скриншотов на Shikimori — выберите другую часть или аниме.';
-    const url = shots[Math.floor(Math.random() * shots.length)].originalUrl;
-    Object.assign(round, { frame: url, source: `скриншот Shikimori${pick?.season ? ': ' + pick.season.title : ''}` });
-    $('#preview').src = url;
-    $('#preview').classList.remove('hidden');
-    $('#btn-send').classList.remove('hidden');
-    status.textContent = `Скриншотов: ${shots.length}. Нажмите ещё раз для другого.`;
-  } catch (err) {
-    status.textContent = 'Ошибка Shikimori: ' + err.message;
-  }
-};
 
 $('#btn-send').onclick = () => {
   if (mode === 'online') {
@@ -680,7 +505,7 @@ function showResult(text, title, source, frame) {
 }
 
 $('#btn-next').onclick = () => {
-  if (mode === 'online') netSend({ type: 'next', roundNo: state.roundNo });
+  if (mode === 'online') return toggleReady('next'); // следующий раунд — когда готовы оба
   startPick();
 };
 

@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Anime Quiz</title>
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
   <header>
     <h1>🎌 Anime Quiz</h1>
     <div class="header-right">
       <div id="scoreboard"></div>
+      <button id="btn-settings" title="Настройки: источник кадров, качество, проверка">⚙️ Настройки</button>
       <button id="btn-clear" title="Удалить кэш, списки и счёт и перезагрузить страницу">🧹 Очистить кэш</button>
     </div>
   </header>
@@ -89,6 +90,7 @@
         </div>
       </div>
       <button id="btn-start" class="primary">Начать игру ▶</button>
+      <p id="ready-setup" class="ready-status hidden"></p>
       <p id="setup-hint" class="hint">Отметьте галочкой аниме, которые вы смотрели. Загадывающий выбирает аниме из списка соперника.</p>
     </section>
 
@@ -106,11 +108,21 @@
           <div id="pick-form" class="hidden">
             <label class="lbl">Сезон / часть (Shikimori) <select id="f-season"></select></label>
             <div class="form-row">
-              <label class="lbl">Серия <select id="f-episode"></select></label>
-              <label class="lbl">Мин <input id="f-min" type="number" min="0" value="5"></label>
-              <label class="lbl">Сек <input id="f-sec" type="number" min="0" max="59" value="0"></label>
+              <label class="lbl" id="lbl-episode">Серия <select id="f-episode"></select></label>
+              <label class="lbl time-only">Мин <input id="f-min" type="number" min="0" value="5"></label>
+              <label class="lbl time-only">Сек <input id="f-sec" type="number" min="0" max="59" value="0"></label>
             </div>
-            <label class="lbl">Качество кадра (видео из резерва AniLibria)
+            <label class="lbl">Источник кадра <a href="#" id="link-settings" class="link">⚙️ настройки</a>
+              <select id="f-source"></select>
+            </label>
+            <p id="src-desc" class="hint"></p>
+            <div id="grp-file" class="hidden">
+              <label class="lbl">Видеофайл этой серии <input id="f-file" type="file" accept="video/*"></label>
+            </div>
+            <div id="grp-url" class="hidden">
+              <label class="lbl">Ссылка на видео <input id="f-url" type="url" placeholder="https://…/episode.mp4 или .m3u8"></label>
+            </div>
+            <label class="lbl" id="grp-quality">Качество видео
               <select id="f-quality">
                 <option value="480">480p — экономно (~0.9 МБ)</option>
                 <option value="720">720p — обычно (~1.5 МБ)</option>
@@ -118,11 +130,8 @@
               </select>
             </label>
             <p id="ep-info" class="hint"></p>
-            <button id="btn-random-time">🎲 Случайное время</button>
+            <button id="btn-random-time" class="time-only">🎲 Случайное время</button>
             <button id="btn-grab" class="primary">📸 Взять кадр</button>
-          </div>
-          <div id="shiki-form" class="hidden">
-            <button id="btn-shot" class="primary">🎲 Скриншот этой части из Shikimori</button>
           </div>
           <div id="grab-progress" class="progress hidden"><div class="bar"></div></div>
           <p id="grab-status" class="hint"></p>
@@ -130,6 +139,29 @@
           <button id="btn-send" class="primary hidden">Передать кадр сопернику ➜</button>
         </div>
       </div>
+    </section>
+
+    <!-- Настройки: источник кадров (сохраняются в localStorage и cookie) -->
+    <section id="screen-settings" class="screen hidden">
+      <h2>⚙️ Настройки</h2>
+      <h3>Источник кадров</h3>
+      <p class="hint">Кружок — главный источник: откуда брать кадр. Галочка «резерв» — если главный не сработал, пробовать этот (по порядку списка).</p>
+      <div id="set-sources" class="src-list"></div>
+      <label class="check"><input type="checkbox" id="set-fallback"> Если не получилось — автоматически пробовать резервные источники</label>
+      <label class="lbl">Качество видео по умолчанию
+        <select id="set-quality">
+          <option value="480">480p — экономно (~0.9 МБ на кадр)</option>
+          <option value="720">720p — обычно (~1.5 МБ)</option>
+          <option value="1080">1080p — чётко (~3 МБ)</option>
+        </select>
+      </label>
+      <h3>Проверка</h3>
+      <p class="hint">Не берётся кадр? Нажмите — проверим браузер и каждый источник. Скриншот результата поможет найти проблему.</p>
+      <button id="btn-diag">🔧 Проверить источники</button>
+      <div id="diag-out" class="diag"></div>
+      <p class="hint">Настройки сохраняются в этом браузере (localStorage и cookie).</p>
+      <button id="btn-settings-back" class="primary">← Назад</button>
+      <button id="btn-settings-reset">Сбросить настройки</button>
     </section>
 
     <!-- 3. Заглушка — передать устройство -->
@@ -152,12 +184,14 @@
       <img id="result-frame" alt="кадр">
       <p id="result-info"></p>
       <button id="btn-next" class="primary">Следующий раунд ▶</button>
+      <p id="ready-next" class="ready-status hidden"></p>
       <button id="btn-setup">Изменить списки</button>
     </section>
   </main>
 
-  <script src="mqtt-lite.js?v=9"></script>
-  <script src="app.js?v=9"></script>
-  <script src="online.js?v=9"></script>
+  <script src="mqtt-lite.js?v=10"></script>
+  <script src="app.js?v=10"></script>
+  <script src="sources.js?v=10"></script>
+  <script src="online.js?v=10"></script>
 </body>
 </html>

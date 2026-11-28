@@ -14,6 +14,7 @@ const rnd = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => CODE
 const net = {
   code: null, role: null, me: 0, client: null, topic: null,
   peer: null,          // { id, name, listSize }
+  ready: { stage: null, me: false, peerStage: null, peer: false }, // «Я готов» обоих
   peerSeen: 0,
   connected: false,
   myId: (() => {
@@ -90,7 +91,8 @@ async function netJoin(code) {
 /* ---------- Вход/выход из сетевого режима ---------- */
 function enterOnline(role, code) {
   mode = 'online';
-  Object.assign(net, { role, code, me: role === 'host' ? 0 : 1, peer: null, peerSeen: 0 });
+  Object.assign(net, { role, code, me: role === 'host' ? 0 : 1, peer: null, peerSeen: 0,
+    ready: { stage: null, me: false, peerStage: null, peer: false } });
   try { sessionStorage.setItem('aq:room', JSON.stringify({ role, code })); } catch {}
 
   // Своё сетевое состояние: мой список — из сохранённого (или из локальной игры), соперник — пустой
@@ -110,7 +112,7 @@ function enterOnline(role, code) {
     refreshCard(card);
   });
   $('#net-bar').classList.remove('hidden');
-  $('#btn-start').textContent = 'Начать игру по сети ▶';
+  renderReady();
   $('#setup-hint').textContent = 'Отметьте аниме, которые вы смотрели. Список уйдёт сопернику — он будет загадывать из него кадры для вас.';
   renderNetBar();
   show('screen-setup');
@@ -133,6 +135,11 @@ function leaveOnline() {
   document.querySelectorAll('.player-card').forEach(card => { card.classList.remove('hidden'); refreshCard(card); });
   $('#net-bar').classList.add('hidden');
   $('#btn-start').textContent = 'Начать игру ▶';
+  $('#btn-start').classList.remove('is-ready');
+  $('#btn-next').textContent = 'Следующий раунд ▶';
+  $('#btn-next').classList.remove('is-ready');
+  $('#ready-setup').classList.add('hidden');
+  $('#ready-next').classList.add('hidden');
   $('#setup-hint').textContent = 'Отметьте галочкой аниме, которые вы смотрели. Загадывающий выбирает аниме из списка соперника.';
   show('screen-mode');
 }
@@ -152,6 +159,7 @@ function saveOnline() {
 const helloMsg = (wantReply) => {
   const me = state.players[net.me];
   return { type: 'hello', wantReply, name: me.name, list: me.list,
+    readyStage: net.ready.stage, ready: net.ready.me,
     scores: [state.players[0].score, state.players[1].score], turn: state.turn, roundNo: state.roundNo };
 };
 
@@ -163,8 +171,10 @@ const cleanList = list => (Array.isArray(list) ? list : []).slice(0, 2000)
     img: /^https:\/\//.test(a.img) ? String(a.img).slice(0, 500) : '',
     episodes: Number(a.episodes) || null,
   }));
-const okFrame = f => typeof f === 'string' &&
-  (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(f) || /^https:\/\/shikimori\.(io|one)\//.test(f));
+// Кадр: снятая картинка (data:) или ссылка на картинку только с известных сайтов-источников
+const okFrame = f => typeof f === 'string' && f.length < 3e6 &&
+  (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(f) ||
+   /^https:\/\/([a-z0-9-]+\.)*(shikimori\.(io|one)|kitsu\.app|crunchyroll\.com|myanimelist\.net|tvmaze\.com|ytimg\.com)\/[^\s"'<>]*$/i.test(f));
 
 let helloTimer = null;
 // Имя или список изменились — сообщаем сопернику (с задержкой, чтобы не слать на каждую галочку)
@@ -195,6 +205,7 @@ function netReceive(text) {
         state.turn = m.turn === 1 ? 1 : 0;
         state.roundNo = m.roundNo;
       }
+      if (typeof m.readyStage === 'string') { net.ready.peerStage = m.readyStage; net.ready.peer = !!m.ready; maybeGo(); }
       if (m.wantReply || wasOffline) netSend(helloMsg(false));
       // соперник вернулся, а у меня загадан кадр — отправим его заново
       if (round?.sent && !round.done && isChooser()) netSend(roundMsg());
@@ -221,8 +232,13 @@ function netReceive(text) {
       if (isChooser() || !round?.guessing || m.no !== round.no) break;
       onlineVerdict(m);
       break;
-    case 'next':
-      if (typeof m.roundNo === 'number' && m.roundNo === state.roundNo && round?.no !== state.roundNo) startPick();
+    case 'ready':
+      net.ready.peerStage = String(m.stage || '');
+      net.ready.peer = !!m.ready;
+      maybeGo();
+      break;
+    case 'go': // хост увидел, что готовы оба
+      if (m.stage === net.ready.stage || m.stage === readyKey('setup') || m.stage === readyKey('next')) doGo();
       break;
     case 'ping':
       break;
@@ -272,6 +288,55 @@ function onlineVerdict(m) {
   showResult(String(r.text || ''), String(r.title || ''), String(r.source || ''), round.frame);
 }
 
+/* ---------- «Я готов»: этап начинается, когда готовы оба ---------- */
+// Этап: setup — выбрали списки, next — после результата раунда; номер раунда — чтобы не путать этапы
+const readyKey = kind => kind + ':' + (state.roundNo || 0);
+const isReady = kind => net.ready.stage === readyKey(kind) && net.ready.me;
+
+function toggleReady(kind) {
+  const key = readyKey(kind);
+  if (net.ready.stage !== key) Object.assign(net.ready, { stage: key, me: false });
+  net.ready.me = !net.ready.me;
+  netSend({ type: 'ready', stage: key, ready: net.ready.me });
+  renderReady();
+  maybeGo();
+}
+
+function maybeGo() {
+  renderReady();
+  const r = net.ready;
+  if (!r.stage || !r.me || !r.peer || r.peerStage !== r.stage) return;
+  // начинает хост — чтобы оба не стартовали одновременно по-разному
+  if (net.role === 'host') {
+    netSend({ type: 'go', stage: r.stage, turn: state.turn, roundNo: state.roundNo });
+    doGo();
+  }
+}
+
+function doGo() {
+  Object.assign(net.ready, { stage: null, me: false, peer: false, peerStage: null });
+  renderReady();
+  startPick();
+}
+
+function renderReady() {
+  if (mode !== 'online') return;
+  const peer = state.players[1 - net.me];
+  for (const kind of ['setup', 'next']) {
+    const btn = $(kind === 'setup' ? '#btn-start' : '#btn-next');
+    const line = $('#ready-' + kind);
+    const key = readyKey(kind);
+    const me = net.ready.stage === key && net.ready.me;
+    const other = net.ready.peerStage === key && net.ready.peer;
+    btn.textContent = me ? '✔ Я готов (нажмите, чтобы отменить)' : (kind === 'setup' ? '✅ Я готов' : '✅ Готов к следующему раунду');
+    btn.classList.toggle('is-ready', me);
+    line.classList.remove('hidden');
+    const peerState = !net.peer || !peerOnline() ? '⚪ не в сети' : other ? '✅ готов' : '⏳ ещё выбирает';
+    line.innerHTML = `Вы: <b>${me ? '✅ готовы' : '⏳ не готовы'}</b> · ${esc(peer.name)}: <b>${peerState}</b>` +
+      (me && other ? ' — начинаем…' : me ? ' — ждём соперника' : '');
+  }
+}
+
 /* ---------- Экран ожидания и панель комнаты ---------- */
 function showWait(title, html = '', frame = null) {
   $('#wait-title').textContent = title;
@@ -294,6 +359,7 @@ function renderNetBar() {
   else s = `🟢 ${peer.name} в сети (аниме в списке: ${peer.list.length})`;
   $('#net-status').textContent = s;
   setNetNote('');
+  renderReady();
 }
 setInterval(() => {
   if (mode !== 'online') return;
