@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Anime Quiz</title>
-  <link rel="stylesheet" href="style.css?v=8">
+  <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
   <header>
@@ -15,9 +15,59 @@
     </div>
   </header>
 
+  <!-- Панель сетевой комнаты (видна только в игре по сети) -->
+  <div id="net-bar" class="net-bar hidden">
+    <span>🌐 Комната <b id="net-code">—</b></span>
+    <span id="net-status"></span>
+    <span id="net-note" class="hint"></span>
+    <span class="net-actions">
+      <button id="btn-copy-link">🔗 Пригласить</button>
+      <button id="btn-leave">Выйти</button>
+    </span>
+  </div>
+
   <main>
+    <!-- 0. Выбор режима -->
+    <section id="screen-mode" class="screen hidden center">
+      <h2>Как играем?</h2>
+      <div class="mode-grid">
+        <button id="btn-mode-online" class="mode-card primary">
+          <span class="mode-icon">🌐</span>
+          <b>По сети</b>
+          <span>Каждый на своём устройстве, ходы по очереди — как в шахматах</span>
+        </button>
+        <button id="btn-mode-local" class="mode-card">
+          <span class="mode-icon">📱</span>
+          <b>На одном устройстве</b>
+          <span>Передаёте телефон друг другу</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 0.1 Комната: создать или войти по коду -->
+    <section id="screen-room" class="screen hidden center">
+      <h2>Игра по сети</h2>
+      <div class="room-box">
+        <button id="btn-room-create" class="primary">➕ Создать комнату</button>
+        <p class="hint">Получите код и ссылку — отправьте их сопернику.</p>
+        <div class="room-or">или</div>
+        <input id="room-code" placeholder="Код комнаты, например HK7Q2M" maxlength="12" autocomplete="off" autocapitalize="characters">
+        <button id="btn-room-join" class="primary">Войти по коду ➜</button>
+        <p id="room-status" class="hint"></p>
+        <button id="btn-room-back">← Назад</button>
+      </div>
+    </section>
+
+    <!-- Ожидание хода соперника (игра по сети) -->
+    <section id="screen-wait" class="screen hidden center">
+      <h2 id="wait-title"></h2>
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="wait-info" class="hint"></p>
+      <img id="wait-frame" class="hidden" alt="кадр">
+    </section>
+
     <!-- 1. Настройка: имена и списки аниме -->
-    <section id="screen-setup" class="screen">
+    <section id="screen-setup" class="screen hidden">
       <div class="players">
         <div class="player-card" data-player="0">
           <input class="name" placeholder="Игрок 1" value="Игрок 1">
@@ -39,7 +89,7 @@
         </div>
       </div>
       <button id="btn-start" class="primary">Начать игру ▶</button>
-      <p class="hint">Отметьте галочкой аниме, которые вы смотрели. Загадывающий выбирает аниме из списка соперника.</p>
+      <p id="setup-hint" class="hint">Отметьте галочкой аниме, которые вы смотрели. Загадывающий выбирает аниме из списка соперника.</p>
     </section>
 
     <!-- 2. Загадывающий выбирает аниме, серию, время и берёт кадр -->
@@ -106,6 +156,8 @@
     </section>
   </main>
 
-  <script src="app.js?v=8"></script>
+  <script src="mqtt-lite.js?v=9"></script>
+  <script src="app.js?v=9"></script>
+  <script src="online.js?v=9"></script>
 </body>
 </html>

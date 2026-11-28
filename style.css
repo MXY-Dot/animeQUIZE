@@ -16,6 +16,32 @@ main { max-width: 1100px; margin: 0 auto; padding: 16px; }
 .grabber { position: fixed; right: 0; bottom: 0; width: 4px; height: 4px; border: 0; opacity: 0.01; pointer-events: none; }
 .center { text-align: center; }
 
+/* Выбор режима и комната */
+.mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; max-width: 640px; margin: 20px auto; }
+@media (max-width: 560px) { .mode-grid { grid-template-columns: 1fr; } }
+.mode-card { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px 16px; margin: 0; border-radius: 14px; text-align: center; }
+.mode-card b { font-size: 18px; }
+.mode-card span { font-size: 14px; opacity: .85; }
+.mode-card .mode-icon { font-size: 36px; opacity: 1; }
+.room-box { max-width: 380px; margin: 0 auto; }
+.room-box button { width: 100%; margin: 6px 0; }
+.room-box input { text-align: center; font-size: 20px; letter-spacing: 3px; text-transform: uppercase; }
+.room-or { color: var(--muted); margin: 14px 0 6px; }
+
+/* Панель комнаты */
+.net-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 20px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 14px; }
+.net-bar b { letter-spacing: 2px; color: var(--accent); }
+.net-actions { margin-left: auto; display: flex; gap: 6px; }
+.net-actions button { margin: 0; padding: 5px 10px; font-size: 13px; }
+@media (max-width: 520px) { .net-bar { padding: 8px 16px; } .net-actions { margin-left: 0; } }
+
+/* Ожидание хода соперника */
+.spinner { width: 42px; height: 42px; margin: 16px auto; border: 4px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+#wait-frame { width: 100%; max-width: 720px; border-radius: 8px; margin: 8px auto; display: block; }
+#guess-list.waiting { opacity: .6; pointer-events: none; }
+
 /* Полоса загрузки кадра */
 .progress { height: 10px; margin: 10px 0 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .progress .bar {

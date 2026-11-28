@@ -1,4 +1,4 @@
-// Anime Quiz — 2 игрока на одном устройстве.
+// Anime Quiz — 2 игрока: на одном устройстве или по сети (online.js).
 // Список аниме: внешний API Shikimori (GraphQL), без ключа, русские названия.
 const API = 'https://shikimori.io/api/graphql';
 const PAGE_SIZE = 25;
@@ -18,11 +18,15 @@ const state = load() || {
   ],
   turn: 0, // кто загадывает
 };
-let round = null; // { anime, season, episode, min, sec, frame, tries }
+let round = null; // { no, anime, frame, tries, source, sent, done, guessing }
+let mode = 'local'; // 'local' — одно устройство, 'online' — два устройства (online.js)
 
 // Ключ сменён: id у Shikimori другие, чем у AniList, старые списки не подходят
 const STORE = 'animeQuiz-shikimori';
-function save() { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch {} }
+function save() {
+  if (mode === 'online') { saveOnline(); netAnnounce(); return; }
+  try { localStorage.setItem(STORE, JSON.stringify(state)); } catch {}
+}
 function load() { try { return JSON.parse(localStorage.getItem(STORE)); } catch { return null; } }
 
 /* ---------- Кнопка «Очистить кэш»: всё, что сайт хранит, + перезагрузка ---------- */
@@ -228,9 +232,27 @@ function renderMyList(card, p) {
 }
 
 $('#btn-start').onclick = () => {
+  if (mode === 'online') {
+    const me = state.players[net.me], peer = state.players[1 - net.me];
+    if (me.list.length < 2) return alert('Отметьте хотя бы 2 аниме.');
+    if (!net.peer || !peerOnline()) return alert('Соперник ещё не подключился. Отправьте ему ссылку или код комнаты.');
+    if (peer.list.length < 2) return alert(peer.name + ' ещё не отметил(а) хотя бы 2 аниме.');
+    netSend({ type: 'start', turn: state.turn, roundNo: state.roundNo });
+    return startPick();
+  }
   if (state.players.some(p => p.list.length < 2)) return alert('Каждый игрок должен отметить хотя бы 2 аниме.');
   startPick();
 };
+
+// Обновить карточку игрока после смены состояния (вход/выход из сетевой игры)
+function refreshCard(card) {
+  const p = state.players[card.dataset.player];
+  $('.name', card).value = p.name;
+  renderMyList(card, p);
+  card.querySelectorAll('.results .row').forEach(r => {
+    $('input', r).checked = p.list.some(x => x.id === r.dataset.id);
+  });
+}
 $('#btn-setup').onclick = () => show('screen-setup');
 
 /* ---------- Загадывание ---------- */
@@ -260,8 +282,11 @@ const shikiQuery = (query, variables) => getJSON(API, {
 }).then(j => { if (j.errors) throw new Error(j.errors[0].message); return j.data; });
 
 function startPick() {
-  round = { anime: null, tries: MAX_TRIES };
+  round = { anime: null, tries: MAX_TRIES, no: state.roundNo || 0 };
   pick = null;
+  if (mode === 'online' && !isChooser()) {
+    return showWait(chooser().name + ' загадывает кадр…', 'Кадр появится здесь автоматически.');
+  }
   $('#pick-title').textContent = `${chooser().name} загадывает кадр для ${guesser().name}`;
   resetPreview();
   $('#src-status').textContent = 'Выберите аниме слева.';
@@ -272,6 +297,7 @@ function startPick() {
     el.classList.add('selected');
     selectAnime(a);
   });
+  if (mode === 'online') return show('screen-pick'); // своё устройство — передавать не нужно
   show('screen-handoff');
   $('#handoff-text').textContent = `Передайте устройство: ${chooser().name} загадывает`;
   $('#btn-ready').onclick = () => show('screen-pick');
@@ -288,6 +314,7 @@ function renderPosters(box, list, onClick) {
   list.forEach(a => {
     const el = document.createElement('div');
     el.className = 'poster';
+    el.dataset.id = a.id;
     el.innerHTML = `<img src="${esc(a.img)}" loading="lazy" decoding="async"><span>${esc(a.title)}</span>`;
     el.onclick = () => onClick(a, el);
     box.appendChild(el);
@@ -588,6 +615,11 @@ $('#btn-shot').onclick = async () => {
 };
 
 $('#btn-send').onclick = () => {
+  if (mode === 'online') {
+    round.sent = true;
+    netSend(roundMsg());
+    return showWait('Кадр отправлен. ' + guesser().name + ' угадывает…', 'Осталось попыток: ' + round.tries, round.frame);
+  }
   show('screen-handoff');
   $('#handoff-text').textContent = `Передайте устройство: ${guesser().name} угадывает`;
   $('#btn-ready').onclick = startGuess;
@@ -595,36 +627,61 @@ $('#btn-send').onclick = () => {
 
 /* ---------- Угадывание ---------- */
 function startGuess() {
-  $('#guess-title').textContent = `${guesser().name}, угадай аниме!`;
+  $('#guess-title').textContent = guesser().name + ', угадай аниме!';
   $('#guess-frame').src = round.frame;
   $('#tries').textContent = round.tries;
+  $('#guess-list').classList.remove('waiting');
   // Варианты — список угадывающего (загаданное аниме точно там есть)
   const options = [...guesser().list].sort(() => Math.random() - 0.5);
   renderPosters($('#guess-list'), options, (a, el) => {
-    if (a.id === round.anime.id) return finish(true);
+    if (el.classList.contains('wrong')) return;
+    if (mode === 'online') {
+      // проверяет устройство соперника — правильного ответа у нас нет
+      if ($('#guess-list').classList.contains('waiting')) return;
+      $('#guess-list').classList.add('waiting');
+      netSend({ type: 'guess', no: round.no, id: a.id });
+      return;
+    }
+    const v = judge(a.id);
+    if (v.correct) return finish(true);
     el.classList.add('wrong');
-    round.tries--;
     $('#tries').textContent = round.tries;
-    if (round.tries <= 0) finish(false);
+    if (v.done) finish(false);
   });
   show('screen-guess');
+}
+
+// Проверка попытки (у загадывающего): верно ли и кончились ли попытки
+function judge(id) {
+  if (id === round.anime.id) return { correct: true, done: true };
+  round.tries--;
+  return { correct: false, done: round.tries <= 0 };
 }
 
 function finish(win) {
   // Угадал — очки угадывающему (больше за меньшее число попыток); нет — загадывающему
   const pts = win ? round.tries : 1;
   (win ? guesser() : chooser()).score += pts;
-  save();
-  $('#result-text').textContent = win
-    ? `✅ ${guesser().name} угадал(а)! +${pts}`
-    : `❌ Не угадано. +1 для ${chooser().name}`;
-  $('#result-frame').src = round.frame;
-  $('#result-info').innerHTML =
-    `<b>${esc(round.anime.title)}</b><br><span class="hint">${esc(round.source)}</span>`;
+  const text = win ? '✅ ' + guesser().name + ' угадал(а)! +' + pts : '❌ Не угадано. +1 для ' + chooser().name;
+  const res = { text, title: round.anime.title, source: round.source };
+  round.done = true;
   state.turn = 1 - state.turn; // меняемся ролями
+  state.roundNo = (state.roundNo || 0) + 1;
   save();
+  showResult(res.text, res.title, res.source, round.frame);
+  return res;
+}
+
+function showResult(text, title, source, frame) {
+  $('#result-text').textContent = text;
+  $('#result-frame').src = frame;
+  $('#result-info').innerHTML = '<b>' + esc(title) + '</b><br><span class="hint">' + esc(source) + '</span>';
   show('screen-result');
 }
-$('#btn-next').onclick = startPick;
 
-show('screen-setup');
+$('#btn-next').onclick = () => {
+  if (mode === 'online') netSend({ type: 'next', roundNo: state.roundNo });
+  startPick();
+};
+
+show('screen-mode');
