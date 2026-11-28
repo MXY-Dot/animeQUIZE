@@ -299,10 +299,7 @@ function startPick() {
     el.classList.add('selected');
     selectAnime(a);
   });
-  if (mode === 'online') return show('screen-pick'); // своё устройство — передавать не нужно
-  show('screen-handoff');
-  $('#handoff-text').textContent = `Передайте устройство: ${chooser().name} загадывает`;
-  $('#btn-ready').onclick = () => show('screen-pick');
+  show('screen-pick');
 }
 
 function resetPreview() {
@@ -450,9 +447,7 @@ $('#btn-send').onclick = () => {
     netSend(roundMsg());
     return showWait('Кадр отправлен. ' + guesser().name + ' угадывает…', 'Осталось попыток: ' + round.tries, round.frame);
   }
-  show('screen-handoff');
-  $('#handoff-text').textContent = `Передайте устройство: ${guesser().name} угадывает`;
-  $('#btn-ready').onclick = startGuess;
+  startGuess();
 };
 
 /* ---------- Угадывание ---------- */
