@@ -12,6 +12,16 @@ main { max-width: 1100px; margin: 0 auto; padding: 16px; }
 /* Iframe для съёмки кадров: «видимый» для браузера (иначе видео не рисуется), но незаметный */
 .grabber { position: fixed; right: 0; bottom: 0; width: 4px; height: 4px; border: 0; opacity: 0.01; pointer-events: none; }
 .center { text-align: center; }
+
+/* Полоса загрузки кадра */
+.progress { height: 10px; margin: 10px 0 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.progress .bar {
+  height: 100%; width: 3%; border-radius: 6px; transition: width .3s ease;
+  background: repeating-linear-gradient(45deg, var(--accent) 0 12px, #ff86a9 12px 24px);
+  background-size: 34px 34px; animation: stripes 0.8s linear infinite;
+}
+@keyframes stripes { to { background-position: 34px 0; } }
+@media (prefers-reduced-motion: reduce) { .progress .bar { animation: none; } }
 .hint { color: var(--muted); font-size: 14px; }
 
 input, button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }

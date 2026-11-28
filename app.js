@@ -389,27 +389,59 @@ $('#btn-grab').onclick = async () => {
   const t = min * 60 + sec;
   if (t >= e.duration) return status.textContent = `Серия длится только ${fmt(e.duration)}.`;
 
-  const src = pickQuality(e);
-  if (!src) return status.textContent = 'У этой серии нет видео.';
+  const sources = qualityOrder(e);
+  if (!sources.length) return status.textContent = 'У этой серии нет видео.';
   const btn = $('#btn-grab');
   btn.disabled = true;
-  status.textContent = `Загружаю кадр (${src.label})…`;
+  btn.textContent = '⏳ Беру кадр…';
+  $('#shiki-form').classList.add('hidden');
+  resetPreview();
+  progress.show();
+  const errors = [];
   try {
-    const frame = await grabFrame(src.url, t, stage => { status.textContent = `${src.label}: ${stage}`; });
-    const seasonIdx = $('#f-season').selectedIndex;
-    Object.assign(round, {
-      frame, min, sec,
-      source: `${pick.seasons[seasonIdx].label}, серия ${e.ordinal}, ${min}:${String(sec).padStart(2, '0')}`,
-    });
-    $('#preview').src = frame;
-    $('#preview').classList.remove('hidden');
-    $('#btn-send').classList.remove('hidden');
-    status.textContent = `Кадр на ${fmt(t)} готов. Не нравится — поменяйте время и возьмите снова.`;
-  } catch (err) {
-    status.textContent = 'Не удалось взять кадр: ' + err.message;
+    // Если качество не грузится (сервер AniLibria отдаёт куски с разных узлов,
+    // какой-то может быть недоступен из мобильной сети) — пробуем следующее
+    for (const [i, src] of sources.entries()) {
+      const prefix = i ? `${errors.at(-1).label} не загрузилось, пробую ${src.label}. ` : '';
+      progress.set(0, prefix + `${src.label}: загружаю плеер…`);
+      try {
+        const frame = await grabFrame(src.url, t, ev => {
+          if (ev.stage) progress.set(ev.pct, prefix + `${src.label}: ${ev.stage}`);
+        });
+        const seasonIdx = $('#f-season').selectedIndex;
+        Object.assign(round, {
+          frame, min, sec,
+          source: `${pick.seasons[seasonIdx].label}, серия ${e.ordinal}, ${min}:${String(sec).padStart(2, '0')}`,
+        });
+        progress.set(100, 'Готово');
+        $('#preview').src = frame;
+        $('#preview').classList.remove('hidden');
+        $('#btn-send').classList.remove('hidden');
+        status.textContent = `Кадр на ${fmt(t)} готов (${src.label}). Не нравится — поменяйте время и возьмите снова.`;
+        return;
+      } catch (err) {
+        errors.push({ label: src.label, msg: err.message });
+        if (err.message.includes('чёрным')) break; // другое качество не поможет
+      }
+    }
+    status.textContent = 'Не удалось взять кадр: ' + errors.map(x => `${x.label} — ${x.msg}`).join('; ') +
+      '. Попробуйте ещё раз, другое время, или возьмите скриншот из Shikimori.';
+    $('#shiki-form').classList.remove('hidden');
   } finally {
+    progress.hide();
     btn.disabled = false;
+    btn.textContent = '📸 Взять кадр';
   }
+};
+
+// Полоса загрузки кадра
+const progress = {
+  show() { $('#grab-progress').classList.remove('hidden'); this.set(0, ''); },
+  hide() { setTimeout(() => $('#grab-progress').classList.add('hidden'), 400); },
+  set(pct, text) {
+    if (pct != null) $('#grab-progress .bar').style.width = Math.max(3, Math.min(100, pct)) + '%';
+    if (text) $('#grab-status').textContent = text;
+  },
 };
 
 // Качество: 480p ≈ 0.9 МБ на кадр, 720p ≈ 1.5 МБ, 1080p ≈ 3 МБ.
@@ -423,12 +455,12 @@ const QUALITIES = ['480', '720', '1080'];
   sel.onchange = () => { try { localStorage.setItem('aq:quality', sel.value); } catch {} };
 })();
 
-// Выбранное качество, а если его нет у серии — ближайшее более лёгкое, потом более тяжёлое
-function pickQuality(e) {
+// Порядок попыток: выбранное качество, затем более лёгкие, затем более тяжёлые
+function qualityOrder(e) {
   const want = QUALITIES.indexOf($('#f-quality').value);
-  const order = [...QUALITIES.slice(0, want + 1).reverse(), ...QUALITIES.slice(want + 1)];
-  const q = order.find(q => e['hls_' + q]);
-  return q && { url: e['hls_' + q], label: q + 'p' };
+  return [...QUALITIES.slice(0, want + 1).reverse(), ...QUALITIES.slice(want + 1)]
+    .filter(q => e['hls_' + q])
+    .map(q => ({ url: e['hls_' + q], label: q + 'p' }));
 }
 
 // Кадр снимается в изолированном iframe (grabber.html, origin "null"):
@@ -444,7 +476,7 @@ function warmGrabber() {
   frame.setAttribute('allow', 'autoplay');
   // Не display:none — иначе мобильные браузеры не выводят видео и кадр чёрный.
   frame.className = 'grabber';
-  frame.src = 'grabber.html?v=5';
+  frame.src = 'grabber.html?v=6';
   const ready = new Promise(ok => {
     const onMsg = e => {
       if (e.source === frame.contentWindow && e.data?.ready) { removeEventListener('message', onMsg); ok(); }
@@ -460,16 +492,21 @@ function killGrabber() {
   grabber = null;
 }
 
-async function grabFrame(src, t, onStage) {
+// onEvent({ stage, pct }) — этапы и процент для полосы загрузки
+async function grabFrame(src, t, onEvent) {
   const g = warmGrabber();
-  onStage('загружаю плеер…');
-  await withTimeout(g.ready, 60000, 'плеер не загрузился — проверьте интернет');
+  try {
+    await withTimeout(g.ready, 60000, 'плеер не загрузился — проверьте интернет');
+  } catch (err) {
+    killGrabber(); // при следующей попытке iframe создастся заново
+    throw err;
+  }
   const id = ++grabberSeq;
   let onMsg;
   const job = new Promise((ok, fail) => {
     onMsg = e => {
       if (e.source !== g.frame.contentWindow || e.data?.id !== id) return;
-      if (e.data.stage) return onStage(e.data.stage);
+      if (e.data.stage) return onEvent(e.data);
       e.data.error ? fail(new Error(e.data.error)) : ok(e.data.frame);
     };
     addEventListener('message', onMsg);

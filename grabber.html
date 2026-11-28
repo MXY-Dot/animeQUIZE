@@ -29,7 +29,7 @@ addEventListener('message', async e => {
   if (id == null) return;
   const reply = m => parent.postMessage({ id, ...m }, '*');
   try {
-    reply({ frame: await grab(src, t, stage => reply({ stage })) });
+    reply({ frame: await grab(src, t, (stage, pct) => reply({ stage, pct })) });
   } catch (err) {
     reply({ error: err.message || String(err) });
   } finally {
@@ -75,7 +75,7 @@ function grab(src, t, stage) {
     // ставим на паузу и рисуем; если всё равно чёрный — повторяем.
     const capture = async () => {
       try {
-        stage('снимаю кадр…');
+        stage('снимаю кадр…', 95);
         for (let attempt = 0; attempt < 6; attempt++) {
           if (attempt > 0 || video.readyState < 2) {
             try { await video.play(); } catch {}
@@ -105,13 +105,21 @@ function grab(src, t, stage) {
         startPosition: t,
         maxBufferLength: 1, maxMaxBufferLength: 1, backBufferLength: 0,
         startFragPrefetch: false, enableWorker: true,
+        xhrSetup: (xhr, url) => {
+          if (!/\.ts(\?|$)/.test(url)) return;
+          xhr.addEventListener('progress', e => {
+            if (e.total) stage(`загружено ${kb(e.loaded)} из ${kb(e.total)}`, 12 + 76 * e.loaded / e.total);
+            else stage(`загружено ${kb(e.loaded)}`);
+          });
+        },
         fragLoadPolicy: { default: slow },
         playlistLoadPolicy: { default: { ...slow, maxLoadTimeMs: 40000 } },
         manifestLoadPolicy: { default: { ...slow, maxLoadTimeMs: 40000 } },
       });
-      stage('загружаю список кусков видео…');
-      hls.on(Hls.Events.FRAG_LOADING, () => stage('загружаю кусок видео…'));
-      hls.on(Hls.Events.FRAG_LOADED, (_, d) => stage(`загружено ${kb(d.frag.stats.total || d.frag.stats.loaded || 0)}, декодирую…`));
+      stage('загружаю список кусков видео…', 5);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => stage('список получен, ищу нужный кусок…', 10));
+      hls.on(Hls.Events.FRAG_LOADING, () => stage('загружаю кусок видео…', 12));
+      hls.on(Hls.Events.FRAG_LOADED, (_, d) => stage(`загружено ${kb(d.frag.stats.total || d.frag.stats.loaded || 0)}, декодирую…`, 90));
       // Нужный момент уже в буфере видео — больше ничего не качаем.
       // (Проверяем по video.buffered: если t у самого конца куска, нужен и следующий.)
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
@@ -120,7 +128,15 @@ function grab(src, t, stage) {
           if (b.start(i) <= t + 0.05 && b.end(i) > t + 0.2) { hls.stopLoad(); break; }
         }
       });
-      hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) fail(new Error('видео не загружается (' + d.details + ')')); });
+      hls.on(Hls.Events.ERROR, (_, d) => {
+        if (!d.fatal) return;
+        // подробности: HTTP-код (0 = сеть/CORS — сервер недоступен из этой сети) и хост
+        const code = d.response?.code;
+        let host = '';
+        try { host = new URL(d.frag?.url || d.url || '').host; } catch {}
+        const why = code === 0 || code == null ? 'нет связи с сервером видео' : 'HTTP ' + code;
+        fail(new Error(`видео не загружается (${d.details}: ${why}${host ? ', ' + host : ''})`));
+      });
       video.addEventListener('loadedmetadata', seek, { once: true });
       hls.loadSource(src);
       hls.attachMedia(video);
