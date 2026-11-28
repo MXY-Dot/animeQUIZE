@@ -2,10 +2,9 @@
 // Сезон и серия всегда выбираются по данным Shikimori (app.js), а сам кадр берётся
 // из источника, выбранного в настройках. Если он не сработал — из резервных по порядку.
 //
-// Виды источников:
-//   time    — кадр по точному времени (видео): AniLibria, зеркало, свой файл, ссылка
-//   episode — кадр-превью выбранной серии (одна картинка на серию)
-//   random  — случайный кадр выбранной части
+// Все источники снимают кадр ТОЧНО по выбранной минуте и секунде — из видео серии.
+// (Kitsu, AniList, MyAnimeList, TVmaze, Shikimori, YouTube дают только готовые картинки
+//  без привязки ко времени, поэтому их здесь нет.)
 
 const SOURCES = [
   { id: 'anilibria', name: 'AniLibria', kind: 'time',
@@ -16,21 +15,9 @@ const SOURCES = [
     desc: 'Серия с вашего устройства — кадр по точному времени. Не зависит от серверов: самый надёжный вариант.' },
   { id: 'url', name: 'Прямая ссылка на видео', kind: 'time',
     desc: 'Ссылка на .mp4, .webm или .m3u8 — кадр по точному времени (сервер должен разрешать доступ).' },
-  { id: 'kitsu', name: 'Kitsu', kind: 'episode',
-    desc: 'Кадр-превью выбранной серии из базы Kitsu.' },
-  { id: 'anilist', name: 'AniList', kind: 'episode',
-    desc: 'Кадр-превью выбранной серии (из Crunchyroll) через AniList.' },
-  { id: 'jikan', name: 'MyAnimeList (Jikan)', kind: 'episode',
-    desc: 'Кадр-превью выбранной серии из MyAnimeList.' },
-  { id: 'tvmaze', name: 'TVmaze', kind: 'episode',
-    desc: 'Кадр выбранной серии по номеру сезона (только ТВ-сезоны, ищется по названию).' },
-  { id: 'shikimori', name: 'Shikimori — скриншоты', kind: 'random',
-    desc: 'Случайный скриншот выбранной части (без привязки к серии).' },
-  { id: 'youtube', name: 'Опенинги и эндинги (YouTube)', kind: 'random',
-    desc: 'Случайный кадр из опенинга или эндинга выбранной части (ссылки из Shikimori).' },
 ];
 const SOURCE = Object.fromEntries(SOURCES.map(s => [s.id, s]));
-const KIND_BADGE = { time: '⏱ точное время', episode: '🖼 кадр серии', random: '🎲 случайный кадр' };
+const KIND_BADGE = { time: '⏱ точно по времени' };
 const NEEDS_INPUT = ['file', 'url']; // их нельзя пробовать автоматически как резерв
 
 /* ---------- Настройки: localStorage + cookie (если localStorage недоступен) ---------- */
@@ -44,7 +31,7 @@ function defaultSettings() {
   return {
     source: 'anilibria',
     fallback: true,
-    reserve: ['anilibria-mirror', 'kitsu', 'anilist', 'jikan', 'tvmaze', 'shikimori', 'youtube'],
+    reserve: ['anilibria', 'anilibria-mirror'],
     quality: ['480', '720', '1080'].includes(q) ? q : (slowNet() ? '480' : '720'),
   };
 }
@@ -84,17 +71,6 @@ async function cached(key, hours, fn) {
   const r = await fn();
   cacheSet(key, r ?? null, r == null ? 24 : hours);
   return r ?? null;
-}
-
-// Картинка реально открывается (и это не заглушка YouTube 120×90)
-function checkImage(url, minWidth = 121) {
-  return withTimeout(new Promise((ok, fail) => {
-    const img = new Image();
-    img.referrerPolicy = 'no-referrer';
-    img.onload = () => img.naturalWidth >= minWidth ? ok(url) : fail(miss('картинки нет'));
-    img.onerror = () => fail(miss('картинка не открылась'));
-    img.src = url;
-  }), 25000, 'картинка грузится слишком долго');
 }
 
 /* ---------- AniLibria (основной адрес и зеркало) ---------- */
@@ -173,109 +149,6 @@ const GETTERS = {
     return { frame, label: `${c.s.title}, серия ${c.n}, ${mmss(c.min, c.sec)}`, note: 'ссылка' };
   },
 
-  async kitsu(c, ev) {
-    ev(20, 'ищу аниме на Kitsu…');
-    const H = { headers: { Accept: 'application/vnd.api+json' } };
-    const kid = await cached('kitsu:' + c.s.id, 24 * 7, async () => {
-      const j = await getJSON(`https://kitsu.app/api/edge/mappings?filter%5BexternalSite%5D=myanimelist%2Fanime&filter%5BexternalId%5D=${c.s.id}&include=item`, H);
-      return j.data?.[0]?.relationships?.item?.data?.id || null;
-    });
-    if (!kid) throw miss('этого аниме нет');
-    ev(50, `ищу серию ${c.n}…`);
-    const j = await getJSON(`https://kitsu.app/api/edge/anime/${kid}/episodes?filter%5Bnumber%5D=${c.n}&fields%5Bepisodes%5D=number,thumbnail`, H);
-    const url = j.data?.[0]?.attributes?.thumbnail?.original;
-    if (!url) throw miss(`нет кадра серии ${c.n}`);
-    ev(80, 'загружаю кадр…');
-    return { frame: await checkImage(url), label: `${c.s.title}, серия ${c.n} (превью Kitsu)` };
-  },
-
-  async anilist(c, ev) {
-    ev(20, 'ищу аниме на AniList…');
-    const eps = await cached('anilist:' + c.s.id, 24, async () => {
-      const j = await getJSON('https://graphql.anilist.co', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ query: 'query($id:Int){Media(idMal:$id,type:ANIME){streamingEpisodes{title thumbnail}}}', variables: { id: +c.s.id } }),
-      });
-      return j.data?.Media?.streamingEpisodes || null;
-    });
-    if (!eps?.length) throw miss('нет превью серий');
-    const ep = eps.find(e => +(/Episode\s+(\d+)/i.exec(e.title)?.[1]) === c.n) || (eps.length >= c.n ? eps[c.n - 1] : null);
-    if (!ep?.thumbnail) throw miss(`нет кадра серии ${c.n}`);
-    ev(80, 'загружаю кадр…');
-    return { frame: await checkImage(ep.thumbnail), label: `${c.s.title}, серия ${c.n} (превью AniList)` };
-  },
-
-  async jikan(c, ev) {
-    const url = await cached(`jikan:${c.s.id}:${c.n}`, 24 * 7, async () => {
-      for (let page = 1; page <= 8; page++) {
-        ev(10 + page * 8, `ищу серию ${c.n} на MyAnimeList (стр. ${page})…`);
-        const j = await getJSON(`https://api.jikan.moe/v4/anime/${c.s.id}/videos/episodes?page=${page}`);
-        const ep = (j.data || []).find(e => e.mal_id === c.n);
-        if (ep) return ep.images?.jpg?.image_url || null;
-        if (!j.pagination?.has_next_page) return null;
-        await new Promise(r => setTimeout(r, 400)); // лимит Jikan — 3 запроса в секунду
-      }
-      return null;
-    });
-    if (!url) throw miss(`нет кадра серии ${c.n}`);
-    ev(80, 'загружаю кадр…');
-    return { frame: await checkImage(url), label: `${c.s.title}, серия ${c.n} (превью MyAnimeList)` };
-  },
-
-  async tvmaze(c, ev) {
-    if (c.s.kind !== 'tv') throw miss('только для ТВ-сезонов');
-    const tvParts = c.seasons.filter(x => x.kind === 'tv');
-    const seasonNo = tvParts.findIndex(x => x.id === c.s.id) + 1;
-    const base = tvParts[0];
-    ev(20, 'ищу сериал на TVmaze…');
-    const eps = await cached('tvmaze:' + base.id, 24, async () => {
-      for (const q of [base.english, base.name].filter(Boolean)) {
-        try {
-          const j = await getJSON(`https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(q)}&embed=episodes`);
-          const list = j._embedded?.episodes;
-          if (list?.length) return list.map(e => [e.season, e.number, e.image?.original || e.image?.medium || null]);
-        } catch {}
-      }
-      return null;
-    });
-    if (!eps) throw miss('сериал не найден');
-    const ep = eps.find(([s, n]) => s === seasonNo && n === c.n);
-    if (!ep?.[2]) throw miss(`нет кадра серии ${c.n} сезона ${seasonNo}`);
-    ev(80, 'загружаю кадр…');
-    return { frame: await checkImage(ep[2]), label: `${c.s.title}, серия ${c.n} (кадр TVmaze)` };
-  },
-
-  async shikimori(c, ev) {
-    ev(30, 'загружаю скриншоты Shikimori…');
-    const data = await shikiQuery('query($ids:String){animes(ids:$ids){screenshots{originalUrl}}}', { ids: c.s.id });
-    const shots = data.animes?.[0]?.screenshots || [];
-    if (!shots.length) throw miss('у этой части нет скриншотов');
-    const url = shots[Math.floor(Math.random() * shots.length)].originalUrl;
-    ev(80, 'загружаю кадр…');
-    return { frame: await checkImage(url), label: `${c.s.title} (скриншот Shikimori)` };
-  },
-
-  async youtube(c, ev) {
-    ev(30, 'ищу опенинги и эндинги…');
-    const data = await shikiQuery('query($ids:String){animes(ids:$ids){videos{kind name url}}}', { ids: c.s.id });
-    const vids = (data.animes?.[0]?.videos || [])
-      .filter(v => ['op', 'ed', 'op_ed_clip'].includes(v.kind))
-      .map(v => ({ ...v, yt: /(?:youtu\.be\/|[?&]v=|embed\/)([\w-]{11})/.exec(v.url || '')?.[1] }))
-      .filter(v => v.yt);
-    if (!vids.length) throw miss('нет опенингов на YouTube');
-    // YouTube хранит три автокадра ролика: примерно на 25%, 50% и 75%
-    const tries = vids.flatMap(v => [1, 2, 3].map(k => ({ v, url: `https://i.ytimg.com/vi/${v.yt}/hq${k}.jpg` })))
-      .sort(() => Math.random() - 0.5).slice(0, 4);
-    for (const x of tries) {
-      try {
-        ev(80, 'загружаю кадр…');
-        const frame = await checkImage(x.url);
-        const what = x.v.kind === 'ed' ? 'эндинг' : 'опенинг';
-        return { frame, label: `${c.s.title} (${what}${x.v.name ? ': ' + x.v.name : ''})` };
-      } catch {}
-    }
-    throw miss('кадры опенингов не открылись');
-  },
 };
 
 /* ---------- Экран загадывания: выбор источника и поля под него ---------- */
@@ -468,7 +341,7 @@ $('#btn-diag').onclick = async () => {
 
   row('Браузер')(null, navigator.userAgent);
   row('Видео (MediaSource)')(!!(window.MediaSource || window.ManagedMediaSource),
-    window.MediaSource || window.ManagedMediaSource ? 'есть' : 'нет — видео-источники не будут работать, выберите источник «кадр серии»');
+    window.MediaSource || window.ManagedMediaSource ? 'есть' : 'нет — браузер не умеет потоковое видео; используйте «Свой видеофайл»');
 
   await timed('Плеер кадров (iframe + hls.js)', async () => {
     const g = warmGrabber();
@@ -483,12 +356,7 @@ $('#btn-diag').onclick = async () => {
   const checks = [
     ['AniLibria (anilibria.top)', () => ping('https://anilibria.top/api/v1/app/search/releases?query=naruto&include=id')],
     ['AniLibria — зеркало (aniliberty.top)', () => ping('https://aniliberty.top/api/v1/app/search/releases?query=naruto&include=id')],
-    ['Kitsu', () => ping('https://kitsu.app/api/edge/anime?page%5Blimit%5D=1', { headers: { Accept: 'application/vnd.api+json' } })],
-    ['AniList', () => ping('https://graphql.anilist.co', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: '{Media(id:1){id}}' }) })],
-    ['MyAnimeList (Jikan)', () => ping('https://api.jikan.moe/v4/anime/1')],
-    ['TVmaze', () => ping('https://api.tvmaze.com/shows/1')],
-    ['Shikimori', () => shikiQuery('{animes(limit:1){id}}').then(() => 'отвечает')],
-    ['YouTube (кадры опенингов)', () => checkImage('https://i.ytimg.com/vi/f-TxAUiwo18/hq1.jpg').then(() => 'картинки открываются')],
+    ['Shikimori (сезоны и серии)', () => shikiQuery('{animes(limit:1){id}}').then(() => 'отвечает')],
   ];
   for (const [name, fn] of checks) await timed(name, fn);
 
